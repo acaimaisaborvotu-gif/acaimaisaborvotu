@@ -146,8 +146,8 @@ export function productionTickets(order) {
     if (ifoodLinha(order)) t.bold(true).line(ifoodLinha(order)).bold(false);
     t.line('Producao ' + padNum(idx + 1) + ' - Item ' + String(idx + 1).padStart(2, '0') + ' de ' + String(total).padStart(2, '0'));
     t.align(0).rule();
-    t.bold(true).size(0x11).line(it.nome).size(BODY).bold(false);
-    const blocos = it.blocos || [];
+    t.bold(true).size(0x11).line(it.nomeCozinha || it.nome).size(BODY).bold(false);   // nomeCozinha/blocosCozinha: iFood no padrão do cardápio (ifood-valores.js)
+    const blocos = it.blocosCozinha || it.blocos || [];
     if (blocos.length) {
       blocos.forEach((b) => {
         if (b.t === 'sec') { t.bold(true).line(noAccent(b.nome + ':')).bold(false); (b.itens || []).forEach((x) => t.line('  ' + noAccent(x))); }

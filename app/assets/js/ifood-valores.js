@@ -113,9 +113,40 @@ export function valoresLoja(order, { menu = {}, settings = {} } = {}) {
   };
 }
 
+// Comanda da COZINHA no mesmo padrão do cardápio digital (pedido do Djalma, 25 e 30/11/2026).
+// O iFood manda os grupos em ordem que muda a cada pedido ("Combinado Top" com tamanho e base
+// trocados) e às vezes "2x Açaí" na base. A cozinha trabalha: tamanho, base, combinado, extras.
+//   Combinado X -> título = tamanho ("Copo 300ml"), Base, Combinado: X + ingredientes do cardápio, extras, OBS
+//   outro item  -> mesmo título, Base primeiro, depois o resto na ordem do iFood
+//   base        -> sempre 1x (quantos copos são, diz o número de vias)
+const semQtd = (x) => String(x || '').replace(/^\s*\d+\s*x\s+/i, '').trim();
+const ehGrupoBase = (b, menu) => /^bases?$/i.test(String(b.nome || '').trim()) || ((b.itens || []).length > 0 && (b.itens || []).every((x) => ehBase(semQtd(x), menu)));
+const ehGrupoTamanho = (b, menu) => /^tamanhos?$/i.test(String(b.nome || '').trim()) || ((b.itens || []).length === 1 && tamanhoCombo(semQtd(b.itens[0]), menu) != null);
+
+export function comandaCozinha(it, menu = {}) {
+  const blocos = Array.isArray(it.blocos) ? it.blocos : [];
+  if (!blocos.length) return { nome: it.nome, blocos };
+  const secs = blocos.filter((b) => b.t === 'sec');
+  const base = secs.filter((b) => ehGrupoBase(b, menu));
+  const m = norm(it.nome).match(/^combinado (.+)$/);
+  const tam = m ? secs.find((b) => !base.includes(b) && ehGrupoTamanho(b, menu)) : null;
+  const resto = blocos.filter((b) => !base.includes(b) && b !== tam && b.t !== 'obs');
+  const obs = blocos.filter((b) => b.t === 'obs');
+  const baseLimpa = base.map((b) => ({ ...b, nome: 'Base', itens: [...new Set((b.itens || []).map(semQtd))].map((x) => '1x ' + x) }));
+  if (m) {
+    const combo = (menu.COMBOS || []).find((c) => norm(c.nome) === m[1]);
+    const nomeCombo = combo ? combo.nome : String(it.nome).replace(/^\s*combinado\s+/i, '');
+    const titulo = tam ? semQtd(tam.itens[0]) : it.nome;
+    return { nome: titulo, blocos: [...baseLimpa, { t: 'combo', nome: nomeCombo, desc: combo?.desc || '' }, ...resto, ...obs] };
+  }
+  return { nome: it.nome, blocos: [...baseLimpa, ...resto, ...obs] };
+}
+
 // Cópia do pedido com os valores da loja (para imprimir e somar no relatório).
 export function pedidoComValorLoja(order, ctx) {
   const v = valoresLoja(order, ctx);
   if (!v.ifood) return order;
-  return { ...order, items: v.itens, subtotal: v.subtotal, delivery_fee: v.entrega, total: v.total, discount: 0, _valoresLoja: v };
+  const menu = (ctx && ctx.menu) || {};
+  const itens = v.itens.map((it) => { const c = comandaCozinha(it, menu); return { ...it, nomeCozinha: c.nome, blocosCozinha: c.blocos }; });
+  return { ...order, items: itens, subtotal: v.subtotal, delivery_fee: v.entrega, total: v.total, discount: 0, _valoresLoja: v };
 }
