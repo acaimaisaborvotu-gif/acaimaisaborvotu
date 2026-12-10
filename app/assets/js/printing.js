@@ -38,6 +38,18 @@ const pedidoLabel = (order) => 'Pedido ' + (order.delivery_type === 'retirada' ?
 // Pedido do iFood: linha de destaque com o número que o cliente vê no app do iFood.
 const ifoodLinha = (order) => (order.canal === 'ifood' ? '*** PEDIDO IFOOD' + (order.ifood_display_id ? ' #' + order.ifood_display_id : '') + ' ***' : null);
 
+// "Mousses: 1x Leite Ninho" vira "1x Mousse Leite Ninho" (pedido do dono, 03/12/2026): na cozinha
+// a pessoa lê só a linha e confundia mousse de morango com a fruta. Vale para mousse, sorvete e cobertura.
+const TIPO_DO_GRUPO = [[/^mousses?$/i, 'Mousse'], [/^sorvetes?$/i, 'Sorvete'], [/^coberturas?$/i, 'Cobertura']];
+function comTipo(grupo, item) {
+  const tipo = (TIPO_DO_GRUPO.find(([re]) => re.test(String(grupo || '').trim())) || [])[1];
+  if (!tipo) return item;
+  const m = String(item).match(/^(\s*\d+\s*x\s+)?(.*)$/i);
+  const nome = m[2] || '';
+  if (noAccent(nome).toLowerCase().startsWith(noAccent(tipo).toLowerCase())) return item;   // já vem "Mousse Morango"
+  return (m[1] || '') + tipo + ' ' + nome;
+}
+
 // Expande linhas do pedido em unidades (qtd 2 => 2 papeis)
 function explode(items) {
   const units = [];
@@ -150,7 +162,7 @@ export function productionTickets(order) {
     const blocos = it.blocosCozinha || it.blocos || [];
     if (blocos.length) {
       blocos.forEach((b) => {
-        if (b.t === 'sec') { t.bold(true).line(noAccent(b.nome + ':')).bold(false); (b.itens || []).forEach((x) => t.line('  ' + noAccent(x))); }
+        if (b.t === 'sec') { t.bold(true).line(noAccent(b.nome + ':')).bold(false); (b.itens || []).forEach((x) => t.line('  ' + noAccent(comTipo(b.nome, x)))); }
         else if (b.t === 'combo') { t.bold(true).line('Combinado:').line('  ' + noAccent(b.nome)).bold(false); if (b.desc) wrap(noAccent(b.desc)).forEach((l) => t.line(l)); }
         else if (b.t === 'obs') { t.feed(1).bold(true).line('OBS: ' + noAccent(b.txt)).bold(false); }
         else t.line(noAccent(b.txt));

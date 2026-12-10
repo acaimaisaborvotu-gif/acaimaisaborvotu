@@ -36,13 +36,14 @@ async function intervalo() {
     '7d': [minusDays(base, 6), hoje],
     '30d': [minusDays(base, 29), hoje],
     mes: [hoje.slice(0, 8) + '01', hoje],
+    tudo: ['2026-06-25', hoje],   // primeiro pedido do cardápio digital
   })[periodo] || [minusDays(base, 6), hoje];
 }
 
 function paint() {
   _host.innerHTML = '';
   // seletor de período
-  const presets = [['hoje', 'Hoje'], ['7d', '7 dias'], ['30d', '30 dias'], ['mes', 'Mês'], ['custom', 'Personalizado']];
+  const presets = [['hoje', 'Hoje'], ['7d', '7 dias'], ['30d', '30 dias'], ['mes', 'Mês'], ['tudo', 'Desde o início'], ['custom', 'Personalizado']];
   _host.append(el('div', { class: 'pn-filters' }, presets.map(([id, label]) => {
     const b = el('button', { class: id === periodo ? 'active' : '', text: label });
     b.addEventListener('click', () => { periodo = id; paint(); });
@@ -62,13 +63,15 @@ function paint() {
 
 async function load(corpo) {
   const [de, ate] = await intervalo();
-  const [resumo, porDia, topItens, topSizes, topAcomps, cupons] = await Promise.all([
+  const [resumo, porDia, topItens, topSizes, topAcomps, cupons, topCombos, topMilk] = await Promise.all([
     rpc('dashboard_summary', { p_store: _store, p_de: de, p_ate: ate }),
     rpc('dashboard_sales_by_day', { p_store: _store, p_de: de, p_ate: ate }),
     rpc('dashboard_top_items', { p_store: _store, p_de: de, p_ate: ate, p_limit: 10, p_order: 'qtd' }),
     rpc('dashboard_top_sizes', { p_store: _store, p_de: de, p_ate: ate }),
     rpc('dashboard_top_acomps', { p_store: _store, p_de: de, p_ate: ate, p_limit: 15 }),
     rpc('dashboard_coupons', { p_store: _store, p_de: de, p_ate: ate }),
+    rpc('dashboard_top_combos', { p_store: _store, p_de: de, p_ate: ate }),      // site + iFood (pedido do Djalma 08/12/2026)
+    rpc('dashboard_top_milkshake', { p_store: _store, p_de: de, p_ate: ate }),
   ]);
   corpo.innerHTML = '';
   const r = (Array.isArray(resumo) ? resumo[0] : resumo) || {};
@@ -125,6 +128,8 @@ async function load(corpo) {
   // Etapa 5: vendas por tamanho de copo e acompanhamentos mais pedidos (pedidos novos)
   corpo.append(rankCard('Tamanhos mais vendidos', (Array.isArray(topSizes) ? topSizes : []).map((r) => ({ label: r.tamanho, qtd: r.qtd }))));
   corpo.append(rankCard('Acompanhamentos mais pedidos', (Array.isArray(topAcomps) ? topAcomps : []).map((r) => ({ label: r.nome, qtd: r.qtd }))));
+  corpo.append(rankCard('Combinados mais pedidos', (Array.isArray(topCombos) ? topCombos : []).map((r) => ({ label: r.nome, qtd: r.qtd }))));
+  corpo.append(rankCard('Sabores de milk shake mais pedidos', (Array.isArray(topMilk) ? topMilk : []).map((r) => ({ label: r.nome, qtd: r.qtd }))));
 }
 
 // Ranking simples (label + barra) a partir de [{label, qtd}], reaproveita o estilo .rank
