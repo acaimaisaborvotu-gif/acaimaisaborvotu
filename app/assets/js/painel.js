@@ -89,7 +89,7 @@ function podeRecarregar() {
   if (tab !== 'pedidos' || imprimindo || !session) return false;
   const foco = document.activeElement;
   if (foco && /^(INPUT|TEXTAREA|SELECT)$/.test(foco.tagName)) return false;
-  return !orders.some((o) => o.status === 'novo' && !o.ifood_teste);   // pedido esperando aceite: espera aceitarem
+  return !orders.some((o) => o.status === 'novo' && !ehTeste(o));   // pedido esperando aceite: espera aceitarem
 }
 // Depois da recarga o navegador pode bloquear o som até alguém tocar na tela.
 function avisoSomDepoisDeAtualizar() {
@@ -144,7 +144,7 @@ function subscribeOrders() {
   channel?.unsubscribe();
   channel = client.channel('painel-orders')
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders', filter: `store_slug=eq.${STORE_SLUG}` }, (p) => {
-      orders.unshift(p.new); if (!p.new.ifood_teste && p.new.status !== 'cancelado') alertNew(); renderOrders();   // pedido da loja de TESTE do iFood não toca alarme; pedido que já chega cancelado também não
+      orders.unshift(p.new); if (!ehTeste(p.new) && p.new.status !== 'cancelado') alertNew(); renderOrders();   // pedido da loja de TESTE do iFood não toca alarme; pedido que já chega cancelado também não
     })
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: `store_slug=eq.${STORE_SLUG}` }, (p) => {
       const i = orders.findIndex((o) => o.id === p.new.id); if (i >= 0) orders[i] = p.new; renderOrders();
@@ -226,7 +226,7 @@ function renderApp() {
   const tabs = [['pedidos', 'Pedidos'], ['clientes', 'Clientes'], isOwner ? ['dashboard', 'Dashboard'] : null, isAgencia ? ['atribuicao', 'Atribuição'] : null, ['cardapio', 'Cardápio'], isOwner ? ['config', 'Configurações'] : null, isOwner ? ['acessos', 'Acessos'] : null, ['impressora', 'Impressora']].filter(Boolean);
   const tabNav = el('div', { class: 'pn-tabs' }, tabs.map(([id, label]) => {
     const b = el('button', { class: id === tab ? 'active' : '', 'data-tab': id, text: label });
-    if (id === 'pedidos') { const n = orders.filter((o) => o.status === 'novo' && !o.ifood_teste).length; if (n) b.append(el('span', { class: 'badge', text: n })); }
+    if (id === 'pedidos') { const n = orders.filter((o) => o.status === 'novo' && !ehTeste(o)).length; if (n) b.append(el('span', { class: 'badge', text: n })); }
     b.addEventListener('click', () => { tab = id; renderApp(); });
     return b;
   }));
@@ -291,7 +291,7 @@ function lojaStatusControl() {
 function buildReportData() {
   const fmt = (dt) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(dt);
   const hoje = fmt(new Date());
-  const doDia = orders.filter((o) => !o.ifood_teste).filter((o) => { try { return fmt(new Date(o.created_at)) === hoje; } catch (e) { return false; } });
+  const doDia = orders.filter((o) => !ehTeste(o)).filter((o) => { try { return fmt(new Date(o.created_at)) === hoje; } catch (e) { return false; } });
   const vendas = doDia.filter((o) => o.status !== 'cancelado').map(valorLoja);   // iFood entra com o valor do cardápio da loja
   const cancelados = doDia.filter((o) => o.status === 'cancelado').map(valorLoja);
   const vendaComTaxa = vendas.reduce((s, o) => s + Number(o.total || 0), 0);
@@ -354,19 +354,23 @@ function renderOrders() {
   const filters = [['ativos', 'Em andamento'], ['novo', 'Novos'], ['producao', 'Em produção'], ['pronto', 'Prontos'], ['saiu', 'Saíram'], ['entregue', 'Entregues'], ['todos', 'Todos'], ['relatorio', 'Relatório do dia']];
   // Aba dos pedidos da LOJA DE TESTE do iFood (homologação): só aparece se houver algum.
   if (orders.some((o) => o.ifood_teste)) filters.push(['ifood_teste', '🧪 iFood teste']);
+  // Aba dos pedidos de TESTE da Lia (IA do WhatsApp): só aparece se houver algum.
+  if (orders.some((o) => o.lia_teste)) filters.push(['lia_teste', '🧪 WhatsApp teste']);
   host.append(el('div', { class: 'pn-filters' }, filters.map(([id, label]) => {
     const b = el('button', { class: id === filter ? 'active' : '', text: label });
     b.addEventListener('click', () => { filter = id; renderOrders(); });
     return b;
   })));
   // atualiza badge do tab
-  const reais = orders.filter((o) => !o.ifood_teste);
+  const reais = orders.filter((o) => !ehTeste(o));
   const testes = orders.filter((o) => o.ifood_teste);
+  const testesLia = orders.filter((o) => o.lia_teste);
   const badge = document.querySelector('.pn-tabs button[data-tab=pedidos] .badge'); const n = reais.filter((o) => o.status === 'novo').length;
   if (badge) badge.textContent = n || '';
   if (filter === 'relatorio') { renderReport(host); return; }
   let list = reais;
   if (filter === 'ifood_teste') { list = testes; host.append(painelTesteIfood(testes)); }
+  else if (filter === 'lia_teste') { list = testesLia; host.append(painelTesteLia(testesLia)); }
   else if (filter === 'ativos') list = reais.filter((o) => !['entregue', 'cancelado'].includes(o.status));
   else if (filter !== 'todos') list = reais.filter((o) => o.status === filter);
   if (!list.length) { host.append(el('div', { class: 'empty' }, [el('div', { class: 'big', text: '🍧' }), el('p', { text: 'Nenhum pedido aqui.' })])); return; }
@@ -380,7 +384,9 @@ function orderCard(o) {
       el('span', { class: 'onum', text: '#' + String(o.daily_number || 0).padStart(3, '0') }),
       o.canal === 'ifood'
         ? el('span', { style: 'background:#ea1d2c;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: (o.ifood_teste ? '🧪 TESTE iFood' : 'iFood') + (o.ifood_display_id ? ' #' + o.ifood_display_id : '') })
-        : null,
+        : o.canal === 'whatsapp'
+          ? el('span', { style: 'background:#1fa855;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: o.lia_teste ? '🧪 TESTE WhatsApp (Lia)' : 'WhatsApp (Lia)' })
+          : null,
       el('span', { class: 'otime', text: new Date(o.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }),
       el('span', { class: 'ostatus', style: `background:${STATUS_COLOR[o.status]}22;color:${STATUS_COLOR[o.status]}`, text: s.label }),
     ]),
@@ -396,6 +402,7 @@ function orderCard(o) {
             text: o.delivery_type === 'retirada' ? '⚠ 1º pedido desse número' : '⚠ 1º pedido desse número, confirme antes de sair' })
         : null,
       o.address ? el('div', { class: 'oinfo', text: '📍 ' + o.address }) : null,
+      o.canal === 'whatsapp' && o.atribuicao?.observacao ? el('div', { class: 'oinfo', text: '📝 ' + o.atribuicao.observacao }) : null,
       (() => {
         const tempo = o.eta_max || o.eta_min;
         if (!tempo || ['entregue', 'cancelado'].includes(o.status)) return null;
@@ -434,7 +441,7 @@ function totalCard(o) {
 
 async function advance(o) {
   const ns = nextStep(o); if (!ns) return;
-  if (o.status === 'novo' && !o.ifood_teste) { await doPrint(o); } // aceite imprime (pedido de teste do iFood não: não vai papel pra cozinha)
+  if (o.status === 'novo' && !ehTeste(o)) { await doPrint(o); } // aceite imprime (pedido de teste do iFood não: não vai papel pra cozinha)
   const patch = { status: ns.next };
   if (ns.next === 'aceito') patch.accepted_at = new Date().toISOString();
   const { error } = await client.from('orders').update(patch).eq('id', o.id);
@@ -445,6 +452,9 @@ async function advance(o) {
 // Cancela o pedido (erro no pedido ou cliente desistiu). Pede confirmação porque
 // o cliente passa a ver "cancelado" no acompanhamento e sai do faturamento.
 // Faixa da aba de teste: explica e deixa o dono apagar tudo depois da homologação.
+// Pedido de teste (loja de teste do iFood ou Lia em teste): não toca alarme, não imprime, fica fora das contas.
+function ehTeste(o) { return !!(o && (o.ifood_teste || o.lia_teste)); }
+
 function painelTesteIfood(testes) {
   const box = el('div', { style: 'background:#eef4ff;border-radius:10px;padding:10px 12px;margin:8px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap' }, [
     el('div', { style: 'flex:1;min-width:220px', text: `🧪 Pedidos da loja de TESTE do iFood (${testes.length}). Não tocam alarme, não imprimem sozinhos e não são pedidos de verdade.` }),
@@ -454,6 +464,21 @@ function painelTesteIfood(testes) {
     const { data, error } = await client.rpc('ifood_limpar_testes', { p_store: STORE_SLUG });
     if (error) return toast('Erro: ' + error.message);
     orders = orders.filter((o) => !o.ifood_teste); filter = 'ativos'; renderOrders();
+    toast(`${data || 0} pedido(s) de teste apagado(s)`);
+  } }));
+  return box;
+}
+
+// Faixa da aba de teste da Lia (IA do WhatsApp): mesma ideia do iFood teste.
+function painelTesteLia(testes) {
+  const box = el('div', { style: 'background:#e9f8ef;border-radius:10px;padding:10px 12px;margin:8px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap' }, [
+    el('div', { style: 'flex:1;min-width:220px', text: `🧪 Pedidos de TESTE da Lia, a IA do WhatsApp (${testes.length}). Não tocam alarme, não imprimem sozinhos e não são pedidos de verdade.` }),
+  ]);
+  if (profile.role === 'owner') box.append(el('button', { class: 'btn btn-ghost mini', text: 'Apagar pedidos de teste', onclick: async () => {
+    if (!confirm('Apagar TODOS os pedidos de teste da Lia? Pedidos de verdade não são afetados.')) return;
+    const { data, error } = await client.rpc('lia_limpar_testes', { p_store: STORE_SLUG });
+    if (error) return toast('Erro: ' + error.message);
+    orders = orders.filter((o) => !o.lia_teste); filter = 'ativos'; renderOrders();
     toast(`${data || 0} pedido(s) de teste apagado(s)`);
   } }));
   return box;
