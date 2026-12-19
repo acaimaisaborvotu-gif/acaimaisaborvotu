@@ -104,7 +104,13 @@ export function deliveryTicket(order, store, rotulo) {
     if (x.cpf_cnpj) t.line('CPF/CNPJ na nota: ' + x.cpf_cnpj);
   }
   const pg = { pix: 'PIX na entrega', cartao: 'Cartao na maquininha', dinheiro: 'Dinheiro' }[order.payment_method] || order.payment_method || '';
-  if (order.canal !== 'ifood') t.line('Pagamento: ' + pg);
+  // Pix pelo WhatsApp (Lia): o cliente paga antes, pela chave; a equipe confere o comprovante na conversa.
+  if (order.canal === 'whatsapp' && order.payment_method === 'pix') {
+    t.size(0x11).bold(true);
+    ['PIX PELO WHATSAPP', 'CONFIRMAR RECEBIMENTO'].forEach((l) => t.line(l));
+    t.size(BODY).bold(false);
+    t.line('Confira o comprovante na conversa');
+  } else if (order.canal !== 'ifood') t.line('Pagamento: ' + pg);
   if (order.payment_method === 'dinheiro' && order.change_for) {
     const troco = parseFloat(String(order.change_for).replace(',', '.')) - Number(order.total);
     t.line('Troco para: R$ ' + order.change_for + (isFinite(troco) ? '  (troco ' + money(troco) + ')' : ''));

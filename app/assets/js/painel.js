@@ -403,6 +403,11 @@ function orderCard(o) {
         : null,
       o.address ? el('div', { class: 'oinfo', text: '📍 ' + o.address }) : null,
       o.canal === 'whatsapp' && o.atribuicao?.observacao ? el('div', { class: 'oinfo', text: '📝 ' + o.atribuicao.observacao }) : null,
+      // Pix pelo WhatsApp (Lia): pago antes pela chave; a equipe confere o comprovante antes de mandar.
+      o.canal === 'whatsapp' && o.payment_method === 'pix' && !['entregue', 'cancelado'].includes(o.status)
+        ? el('div', { style: 'background:#c62828;color:#fff;border-radius:10px;padding:10px 12px;font-weight:800;font-size:1.05rem;margin:6px 0;text-align:center;line-height:1.25',
+            html: '💸 PAGAMENTO EM PIX<br>CONFIRMAR O RECEBIMENTO<br><span style="font-weight:600;font-size:.8rem">Confira o comprovante na conversa do WhatsApp</span>' })
+        : null,
       (() => {
         const tempo = o.eta_max || o.eta_min;
         if (!tempo || ['entregue', 'cancelado'].includes(o.status)) return null;
