@@ -57,10 +57,28 @@ function explode(items) {
   return units;
 }
 
+// Bebida com sabor e quantidade dentro (iFood manda "Refrigerante Lata" 1x com "2x Coca"): a quantidade
+// de latas é a do sabor, não a da linha. Antes saía "1x Refrigerante Lata (Coca)" e ia 1 lata só (19/12/2026).
+function bebidaLinha(b) {
+  const q = b.qtd || 1;
+  const sab = (b.blocos || []).find((x) => x.t === 'sec' && /sabor/i.test(x.nome || ''));
+  if (!sab || !(sab.itens || []).length) return { qtd: q, txt: '' };
+  const partes = sab.itens.map((s) => {
+    const m = String(s).match(/^\s*(\d+)\s*x\s+(.*)$/i);
+    return { n: m ? Number(m[1]) : 1, nome: m ? m[2] : String(s) };
+  });
+  const total = q * partes.reduce((a, p) => a + p.n, 0);
+  const txt = partes.length === 1
+    ? ' (' + partes[0].nome + ')'
+    : ' (' + partes.map((p) => (p.n * q) + 'x ' + p.nome).join(', ') + ')';
+  return { qtd: total, txt };
+}
+const ehBebida = (it) => it && it.catId === 'bebidas';
+
 // ---- Via do entregador (1 via) ----
 export function deliveryTicket(order, store, rotulo) {
   const t = new Ticket();
-  const totalItens = explode(order.items || []).length;
+  const totalItens = (order.items || []).reduce((n, it) => n + (ehBebida(it) ? bebidaLinha(it).qtd : (it.qtd || 1)), 0);
   const retirada = order.delivery_type === 'retirada';
   t.align(1).bold(true).size(0x11).line(noAccent(store?.nome || 'ACAI MAIS SABOR'));
   t.size(0).line(rotulo || (retirada ? 'VIA DA RETIRADA' : 'VIA DO ENTREGADOR')).bold(false);
@@ -74,6 +92,7 @@ export function deliveryTicket(order, store, rotulo) {
   // Itens com valor unitario (pra cobrar por copo / dividir a conta). 1 linha por item.
   t.bold(true).line('Itens na sacola: ' + totalItens).bold(false);
   (order.items || []).forEach((it) => {
+    if (ehBebida(it) && bebidaLinha(it).txt) { const bl = bebidaLinha(it); t.line(lr(bl.qtd + 'x ' + noAccent(it.nome), money(it.precoUnit * (it.qtd || 1)))); return; }
     const q = it.qtd || 1;
     const right = money(it.precoUnit) + (q > 1 ? ' c/u' : '');
     t.line(lr(q + 'x ' + noAccent(it.nome), right));
@@ -83,9 +102,8 @@ export function deliveryTicket(order, store, rotulo) {
   if (bebidas.length) {
     t.feed(1).bold(true).line('ATENCAO - TEM BEBIDA:');
     bebidas.forEach((b) => {
-      const sab = (b.blocos || []).find((x) => x.t === 'sec' && /sabor/i.test(x.nome || ''));
-      const sabTxt = sab ? ' (' + sab.itens.map((s) => String(s).replace(/^[0-9]+x /, '')).join(', ') + ')' : '';
-      t.line('  ' + (b.qtd || 1) + 'x ' + noAccent(b.nome) + noAccent(sabTxt));
+      const bl = bebidaLinha(b);
+      t.line('  ' + bl.qtd + 'x ' + noAccent(b.nome) + noAccent(bl.txt));
     });
     t.bold(false).feed(1);
   }
@@ -142,8 +160,8 @@ export function bebidaTicket(order) {
   t.size(BODY).bold(true);
   bebidas.forEach((b) => {
     const sab = (b.blocos || []).find((x) => x.t === 'sec' && /sabor/i.test(x.nome || ''));
-    const sabTxt = sab ? ' (' + sab.itens.map((s) => String(s).replace(/^[0-9]+x /, '')).join(', ') + ')' : '';
-    t.line((b.qtd || 1) + 'x ' + noAccent(b.nome) + noAccent(sabTxt));
+    const bl = bebidaLinha(b);
+    t.line(bl.qtd + 'x ' + noAccent(b.nome) + noAccent(bl.txt));
   });
   t.bold(false).size(0);
   t.line(''.padEnd(WIDTH, '='));
