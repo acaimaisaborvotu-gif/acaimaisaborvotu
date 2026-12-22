@@ -385,7 +385,7 @@ function orderCard(o) {
       o.canal === 'ifood'
         ? el('span', { style: 'background:#ea1d2c;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: (o.ifood_teste ? '🧪 TESTE iFood' : 'iFood') + (o.ifood_display_id ? ' #' + o.ifood_display_id : '') })
         : o.canal === 'whatsapp'
-          ? el('span', { style: 'background:#1fa855;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: o.lia_teste ? '🧪 TESTE WhatsApp (Lia)' : 'WhatsApp (Lia)' })
+          ? el('span', { style: 'background:#1fa855;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: o.lia_teste ? '🧪 TESTE WhatsApp (Iaça)' : 'WhatsApp (Iaça)' })
           : null,
       el('span', { class: 'otime', text: new Date(o.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }),
       el('span', { class: 'ostatus', style: `background:${STATUS_COLOR[o.status]}22;color:${STATUS_COLOR[o.status]}`, text: s.label }),
@@ -478,10 +478,10 @@ function painelTesteIfood(testes) {
 // Faixa da aba de teste da Lia (IA do WhatsApp): mesma ideia do iFood teste.
 function painelTesteLia(testes) {
   const box = el('div', { style: 'background:#e9f8ef;border-radius:10px;padding:10px 12px;margin:8px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap' }, [
-    el('div', { style: 'flex:1;min-width:220px', text: `🧪 Pedidos de TESTE da Lia, a IA do WhatsApp (${testes.length}). Não tocam alarme, não imprimem sozinhos e não são pedidos de verdade.` }),
+    el('div', { style: 'flex:1;min-width:220px', text: `🧪 Pedidos de TESTE da Iaça, a IA do WhatsApp (${testes.length}). Não tocam alarme, não imprimem sozinhos e não são pedidos de verdade.` }),
   ]);
   if (profile.role === 'owner') box.append(el('button', { class: 'btn btn-ghost mini', text: 'Apagar pedidos de teste', onclick: async () => {
-    if (!confirm('Apagar TODOS os pedidos de teste da Lia? Pedidos de verdade não são afetados.')) return;
+    if (!confirm('Apagar TODOS os pedidos de teste da Iaça? Pedidos de verdade não são afetados.')) return;
     const { data, error } = await client.rpc('lia_limpar_testes', { p_store: STORE_SLUG });
     if (error) return toast('Erro: ' + error.message);
     orders = orders.filter((o) => !o.lia_teste); filter = 'ativos'; renderOrders();
