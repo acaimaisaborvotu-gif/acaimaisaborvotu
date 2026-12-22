@@ -4,7 +4,7 @@
 
 import { el, money, toast, maskPhone, phoneValido, imgUrl } from './util.js';
 import * as cart from './cart.js';
-import { getStore, getSettings, isOpenNow, nextOpenLabel, buildCatalog, hydrate, secao2, novidades, upsellItems, menorMl, orderStatus, customerLogin, customerOrders, precosVersao } from './data.js';
+import { getStore, getSettings, isOpenNow, nextOpenLabel, horarioDoDia, proximosEspeciais, buildCatalog, hydrate, secao2, novidades, upsellItems, menorMl, orderStatus, customerLogin, customerOrders, precosVersao } from './data.js';
 import { openProduct } from './product-modal.js';
 import { openCheckout } from './checkout.js';
 import { track } from './tracking.js';
@@ -81,19 +81,29 @@ function hero() {
 // Rodapé: endereço, horário (lido do PAINEL, nunca escrito à mão: o da loja impressa
 // ficou desatualizado assim), WhatsApp e Instagram.
 const fmtHora = (h) => { const [hh, mm] = String(h || '').split(':'); return hh ? (mm && mm !== '00' ? `${+hh}h${mm}` : `${+hh}h`) : ''; };
+const DIAS_CURTOS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+// "24/12 (qui), das 14h30 às 20h · 25/12 (sex), não abrimos": só o que vem nos próximos dias.
+function especiaisTexto(dias) {
+  return proximosEspeciais(settings, dias).map((x) => {
+    const [a, m, d] = x.data.split('-');
+    const sem = DIAS_CURTOS[new Date(+a, +m - 1, +d).getDay()];
+    return `${d}/${m} (${sem}), ${x.fechado || !x.abre || !x.fecha ? 'não abrimos' : `das ${fmtHora(x.abre)} às ${fmtHora(x.fecha)}`}`;
+  }).join(' · ');
+}
 function horarioTexto() {
   const hs = settings.horarios || {};
   const dias = [0, 1, 2, 3, 4, 5, 6].map((d) => hs[d]).filter((h) => h && h.abre && h.fecha);
   if (!dias.length) return '';
   const igual = dias.length === 7 && dias.every((h) => h.abre === dias[0].abre && h.fecha === dias[0].fecha);
   if (igual) return `Todos os dias, das ${fmtHora(dias[0].abre)} às ${fmtHora(dias[0].fecha)}`;
-  const hoje = hs[new Date().getDay()];
+  const hoje = horarioDoDia(settings);
   return hoje && hoje.abre ? `Hoje, das ${fmtHora(hoje.abre)} às ${fmtHora(hoje.fecha)}` : '';
 }
 function rodape() {
   const tel = String(store.whatsapp || '').replace(/\D/g, '').replace(/^55/, '');
   const telFmt = tel.length === 11 ? `(${tel.slice(0, 2)}) ${tel.slice(2, 7)}-${tel.slice(7)}` : tel;
-  const hr = horarioTexto();
+  const esp = especiaisTexto(15);
+  const hr = [horarioTexto(), esp ? `Horário especial: ${esp}` : ''].filter(Boolean).join('<br>');
   return el('footer', { class: 'rodape' }, el('div', { class: 'container' }, [
     el('img', { src: LOGO_LEVE, onerror: logoReserva, alt: 'Açaí Mais Sabor', loading: 'lazy' }),
     el('p', { html: `Rua Pernambuco, 3507 · Patrimônio Velho · Votuporanga/SP${hr ? '<br>' + hr : ''}<br>` +
@@ -104,12 +114,14 @@ function rodape() {
 }
 
 function closedBanner() {
-  if (isOpenNow(settings)) return null;
+  const esp = especiaisTexto(4);
+  const aviso = esp ? `🎄 Horário especial: <b>${esp}</b>` : '';
+  if (isOpenNow(settings)) return aviso ? el('div', { class: 'closed-banner', html: aviso }) : null;
   const label = nextOpenLabel(settings);
   const html = label
     ? `Estamos fechados. Você pode montar o pedido, abrimos <b>${label}</b>.`
     : 'Estamos fechados no momento. Você pode montar o pedido e enviar quando reabrirmos.';
-  return el('div', { class: 'closed-banner', html });
+  return el('div', { class: 'closed-banner', html: aviso ? `${html}<br>${aviso}` : html });
 }
 
 let searchTimer;

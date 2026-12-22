@@ -101,11 +101,27 @@ export function statusManualEfetivo(settings = getSettings(), now = new Date()) 
   return st;
 }
 
+// Horário do dia: a data especial cadastrada no painel (Natal, Ano Novo, feriado) vale no lugar do dia da semana.
+// Devolve null quando a loja não abre. A mesma regra está na porta dos pedidos (lia_pedido) e na Íaça.
+export function horarioDoDia(settings = getSettings(), d = new Date()) {
+  const lista = Array.isArray(settings.horariosEspeciais) ? settings.horariosEspeciais : [];
+  const esp = lista.find((x) => x && x.data === spDate(d));
+  if (esp) return esp.fechado || !esp.abre || !esp.fecha ? null : { abre: esp.abre, fecha: esp.fecha, especial: true };
+  const h = settings.horarios?.[d.getDay()];
+  return h && h.abre && h.fecha ? h : null;
+}
+// As datas especiais de hoje até N dias, em ordem: [{ data, fechado, abre, fecha }]
+export function proximosEspeciais(settings = getSettings(), dias = 7, now = new Date()) {
+  const ate = spDate(new Date(now.getTime() + dias * 86400000)), hoje = spDate(now);
+  return (Array.isArray(settings.horariosEspeciais) ? settings.horariosEspeciais : [])
+    .filter((x) => x && x.data >= hoje && x.data <= ate).sort((a, b) => a.data.localeCompare(b.data));
+}
+
 export function isOpenNow(settings = getSettings(), now = new Date()) {
   const m = statusManualEfetivo(settings, now); // abrir mais cedo / fechar emergência (só hoje)
   if (m === 'aberto') return true;
   if (m === 'fechado') return false;
-  const h = settings.horarios?.[now.getDay()];
+  const h = horarioDoDia(settings, now);
   if (!h) return false;
   const mins = now.getHours() * 60 + now.getMinutes();
   const abre = hmToMin(h.abre), fecha = hmToMin(h.fecha);
@@ -115,9 +131,10 @@ export function nextOpenLabel(settings = getSettings(), now = new Date()) {
   // Override manual de hoje não usa a previsão do horário (já expira sozinho amanhã).
   if (statusManualEfetivo(settings, now) !== 'auto') return null;
   const mins = now.getHours() * 60 + now.getMinutes();
-  for (let i = 0; i < 7; i++) {
-    const d = (now.getDay() + i) % 7;
-    const h = settings.horarios?.[d];
+  for (let i = 0; i < 15; i++) {
+    const quando = new Date(now.getTime() + i * 86400000);
+    const d = quando.getDay();
+    const h = horarioDoDia(settings, quando);
     if (!h) continue;
     if (i === 0) {
       if (isOpenNow(settings, now)) return null;
@@ -127,6 +144,7 @@ export function nextOpenLabel(settings = getSettings(), now = new Date()) {
     }
     const dias = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
     if (i === 1) return `amanhã às ${h.abre}`;
+    if (i > 6) return `dia ${spDate(quando).split('-').reverse().slice(0, 2).join('/')} às ${h.abre}`;
     return `${dias[d]} às ${h.abre}`;
   }
   return null;

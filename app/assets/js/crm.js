@@ -9,7 +9,7 @@ import { el, money, toast } from './util.js';
 let _client = null, _store = '', _storeNome = '', _templates = {};
 let _host = null;
 let _isOwner = false;               // só o dono pode cancelar pedido
-let aba = 'clientes';                 // 'clientes' | 'abandonos'
+let aba = 'clientes';                 // 'clientes' | 'reativar' | 'abandonos'
 const f = { sort: 'oldest', minDays: null, onlyNew: false, onlyAband: false, onlyPendentes: false, search: '', offset: 0, limit: 50 };
 const ab = { hours: 720 };            // janela dos abandonos
 
@@ -39,10 +39,12 @@ async function rpc(fn, args) {
 function paint() {
   _host.innerHTML = '';
   _host.append(el('div', { class: 'pn-filters' }, [
-    el('button', { class: aba === 'clientes' ? 'active' : '', text: 'Clientes', onclick: () => { aba = 'clientes'; paint(); } }),
+    el('button', { class: aba === 'clientes' ? 'active' : '', text: 'Clientes', onclick: () => { aba = 'clientes'; Object.assign(f, { sort: 'oldest', minDays: null, onlyNew: false, onlyAband: false, onlyPendentes: false, offset: 0 }); paint(); } }),
+    // Atalho da reativação: quem está sem pedir há N dias e ainda não recebeu mensagem, do que mais gastou para o que menos gastou.
+    el('button', { class: aba === 'reativar' ? 'active' : '', text: '💜 Para reativar', onclick: () => { aba = 'reativar'; Object.assign(f, { sort: 'spent', minDays: 30, onlyNew: false, onlyAband: false, onlyPendentes: true, offset: 0 }); paint(); } }),
     el('button', { class: aba === 'abandonos' ? 'active' : '', text: 'Carrinhos abandonados', onclick: () => { aba = 'abandonos'; paint(); } }),
   ]));
-  if (aba === 'clientes') paintClientes(); else paintAbandonos();
+  if (aba === 'abandonos') paintAbandonos(); else paintClientes();
 }
 
 // Situação principal do cliente (badge única, a mais acionável primeiro).
@@ -77,6 +79,7 @@ function paintClientes() {
   });
 
   const wrap = el('div', { class: 'panel-card' }); _host.append(wrap);
+  if (aba === 'reativar') wrap.append(el('h3', { text: 'Clientes para reativar' }), el('p', { class: 'hint', text: 'Quem está sem pedir e ainda não recebeu mensagem. Toque no 💬 para abrir o WhatsApp com o texto pronto: a pessoa sai da lista sozinha. Vá aos poucos, uns 20 a 30 por dia, para o WhatsApp não bloquear o número.' }));
   const corpo = el('div', { style: 'overflow-x:auto' });
   const pager = el('div', { class: 'crm-pager' });
 
@@ -114,6 +117,10 @@ function paintClientes() {
   const renderChips = () => {
     chipsBar.innerHTML = '';
     const set = (fn) => { fn(); f.offset = 0; renderChips(); reload(); };
+    if (aba === 'reativar') {
+      chipsBar.append(...[15, 30, 60, 90].map((n) => chip(`+${n} dias sem pedir`, f.minDays === n, () => set(() => { f.minDays = n; }))));
+      return;
+    }
     chipsBar.append(
       chip('Todos', !f.minDays && !f.onlyNew && !f.onlyAband && !f.onlyPendentes, () => set(() => { f.minDays = null; f.onlyNew = false; f.onlyAband = false; f.onlyPendentes = false; })),
       chip('Novos', f.onlyNew, () => set(() => { f.onlyNew = true; f.minDays = null; f.onlyAband = false; f.onlyPendentes = false; })),

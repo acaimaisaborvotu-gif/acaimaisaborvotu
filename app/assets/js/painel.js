@@ -385,7 +385,7 @@ function orderCard(o) {
       o.canal === 'ifood'
         ? el('span', { style: 'background:#ea1d2c;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: (o.ifood_teste ? '🧪 TESTE iFood' : 'iFood') + (o.ifood_display_id ? ' #' + o.ifood_display_id : '') })
         : o.canal === 'whatsapp'
-          ? el('span', { style: 'background:#1fa855;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: o.lia_teste ? '🧪 TESTE WhatsApp (Iaça)' : 'WhatsApp (Iaça)' })
+          ? el('span', { style: 'background:#1fa855;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: o.lia_teste ? '🧪 TESTE WhatsApp (Íaça)' : 'WhatsApp (Íaça)' })
           : null,
       el('span', { class: 'otime', text: new Date(o.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }),
       el('span', { class: 'ostatus', style: `background:${STATUS_COLOR[o.status]}22;color:${STATUS_COLOR[o.status]}`, text: s.label }),
@@ -478,10 +478,10 @@ function painelTesteIfood(testes) {
 // Faixa da aba de teste da Lia (IA do WhatsApp): mesma ideia do iFood teste.
 function painelTesteLia(testes) {
   const box = el('div', { style: 'background:#e9f8ef;border-radius:10px;padding:10px 12px;margin:8px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap' }, [
-    el('div', { style: 'flex:1;min-width:220px', text: `🧪 Pedidos de TESTE da Iaça, a IA do WhatsApp (${testes.length}). Não tocam alarme, não imprimem sozinhos e não são pedidos de verdade.` }),
+    el('div', { style: 'flex:1;min-width:220px', text: `🧪 Pedidos de TESTE da Íaça, a IA do WhatsApp (${testes.length}). Não tocam alarme, não imprimem sozinhos e não são pedidos de verdade.` }),
   ]);
   if (profile.role === 'owner') box.append(el('button', { class: 'btn btn-ghost mini', text: 'Apagar pedidos de teste', onclick: async () => {
-    if (!confirm('Apagar TODOS os pedidos de teste da Iaça? Pedidos de verdade não são afetados.')) return;
+    if (!confirm('Apagar TODOS os pedidos de teste da Íaça? Pedidos de verdade não são afetados.')) return;
     const { data, error } = await client.rpc('lia_limpar_testes', { p_store: STORE_SLUG });
     if (error) return toast('Erro: ' + error.message);
     orders = orders.filter((o) => !o.lia_teste); filter = 'ativos'; renderOrders();
@@ -1189,7 +1189,41 @@ function renderConfig() {
     hours.append(el('div', { class: 'frow' }, [el('label', { text: d }), el('label', { class: 'switch' }, [aberto, el('span')]), abre, el('span', { text: 'às' }), fecha]));
   });
 
+  // Horários especiais: a data vale no lugar do dia da semana, no site e na Íaça, e volta ao normal sozinha.
+  const hojeSP = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+  s.horariosEspeciais = (Array.isArray(s.horariosEspeciais) ? s.horariosEspeciais : []).filter((x) => x && x.data >= hojeSP).sort((a, b) => a.data.localeCompare(b.data));
+  const espCard = el('div', { class: 'panel-card' }, [el('h3', { text: '🎄 Horários especiais (Natal, Ano Novo, feriado)' }), el('p', { class: 'hint', text: 'Cadastre só os dias diferentes. Vale no site e na Íaça, que avisa os clientes, e no dia seguinte volta ao normal sozinho. O iFood é separado: mude no aplicativo dele.' })]);
+  const espBox = el('div');
+  const renderEsp = () => {
+    espBox.innerHTML = '';
+    if (!s.horariosEspeciais.length) espBox.append(el('p', { class: 'hint', text: 'Nenhuma data especial. A loja segue o horário da semana.' }));
+    s.horariosEspeciais.forEach((x, idx) => {
+      const data = el('input', { type: 'date', value: x.data || '', min: hojeSP }); data.addEventListener('change', () => { x.data = data.value; });
+      const abre = el('input', { type: 'time', value: x.abre || '14:30' }), fecha = el('input', { type: 'time', value: x.fecha || '22:30' });
+      const aberto = el('input', { type: 'checkbox' }); aberto.checked = !x.fechado;
+      const estado = el('span', { class: 'hint', style: 'margin:0;min-width:70px' });
+      const apply = () => { x.fechado = !aberto.checked; x.abre = abre.value; x.fecha = fecha.value; abre.disabled = fecha.disabled = x.fechado; estado.textContent = x.fechado ? 'Fechado' : 'Aberto'; };
+      [aberto, abre, fecha].forEach((i) => i.addEventListener('change', apply)); apply();
+      const rm = el('button', { class: 'btn btn-ghost mini', title: 'Remover', text: '✕', onclick: () => { s.horariosEspeciais.splice(idx, 1); renderEsp(); } });
+      espBox.append(el('div', { class: 'frow', style: 'flex-wrap:wrap' }, [data, el('label', { class: 'switch', style: 'flex:none' }, [aberto, el('span')]), estado, abre, el('span', { text: 'às' }), fecha, rm]));
+    });
+  };
+  renderEsp();
+  espCard.append(espBox, el('button', { class: 'btn btn-ghost mini', style: 'margin-top:10px', text: '+ Adicionar data', onclick: () => { s.horariosEspeciais.push({ data: '', fechado: false, abre: '14:30', fecha: '22:30' }); renderEsp(); } }));
+
+  // Mensagem do dia: vai no fechamento de todo pedido que a Íaça finaliza, antes do "Muito obrigada pela preferência".
+  s.mensagensDoDia = { ...(s.mensagensDoDia || {}) };
+  const msgCard = el('div', { class: 'panel-card' }, [el('h3', { text: '🙏 Mensagem do dia (Íaça)' }), el('p', { class: 'hint', text: 'A Íaça manda a mensagem do dia ao finalizar o pedido, antes do "Muito obrigada pela preferência". Troque quando quiser. Dia em branco: ela usa uma bênção curta.' })]);
+  [1, 2, 3, 4, 5, 6, 0].forEach((i) => {
+    const ta = el('textarea', { rows: '5', maxlength: '900', placeholder: `Mensagem de ${dias[i].toLowerCase()}`, style: 'width:100%;border:2px solid var(--line);border-radius:12px;padding:10px;font:inherit;font-size:.88rem;resize:vertical' });
+    ta.value = s.mensagensDoDia[i] || ''; ta.addEventListener('input', () => { s.mensagensDoDia[i] = ta.value; });
+    msgCard.append(el('div', { style: 'padding:8px 0' }, [el('label', { style: 'display:block;font-weight:700;font-size:.9rem;margin-bottom:5px', text: dias[i] + (new Date().getDay() === i ? ' (hoje)' : '') }), ta]));
+  });
+
   const save = el('button', { class: 'btn btn-primary', style: 'margin:6px 0 30px', text: 'Salvar configurações', onclick: async (e) => {
+    const semData = s.horariosEspeciais.some((x) => !x.data), repetida = new Set(s.horariosEspeciais.map((x) => x.data)).size !== s.horariosEspeciais.length;
+    if (semData || repetida) return toast(semData ? 'Escolha a data do horário especial' : 'Tem data repetida nos horários especiais');
+    if (s.horariosEspeciais.some((x) => !x.fechado && (!x.abre || !x.fecha))) return toast('Falta a hora de abrir ou de fechar no horário especial');
     e.target.disabled = true;
     // Preserva o status manual (controlado na aba Pedidos) pra este Salvar não sobrescrever.
     const fresh = currentSettings();
@@ -1199,7 +1233,7 @@ function renderConfig() {
     cfg.settings = settings; toast('Configurações salvas. Já valem pro cliente.'); e.target.disabled = false;
   } });
 
-  host.append(ops, bairroCard, pays, hours, save, capiCard(), capiLogCard());
+  host.append(ops, bairroCard, pays, hours, espCard, msgCard, save, capiCard(), capiLogCard());
 }
 
 // ---- Meta CAPI: pixel + token (mascarado) + versão + test code COM VALIDADE ----
