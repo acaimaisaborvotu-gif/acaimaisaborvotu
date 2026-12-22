@@ -15,6 +15,27 @@ const PAGAMENTOS = {
   dinheiro: { nome: 'Dinheiro', emoji: '💵' },
 };
 
+// "Apto 42, Bloco 3, Edifício X": uma parte só do endereço, no formato que a trava do cupom lê no banco.
+export function complementoCompleto(s) {
+  const c = String(s.complemento || '').trim();
+  if (s.moradia !== 'apto') return c;
+  const apto = String(s.apto || '').trim().replace(/^(apartamento|apto|apt|ap)\b[\s.:]*/i, '');
+  const bl = String(s.bloco || '').trim();
+  return ['Apto ' + apto, bl && (/^(bloco|bl|torre)\b/i.test(bl) ? bl : 'Bloco ' + bl), c].filter(Boolean).join(', ');
+}
+// Cliente que já comprou antes desta tela: tira o apto e o bloco de dentro do complemento guardado no aparelho.
+export function separarApto(saved) {
+  if (saved.moradia) return { moradia: saved.moradia, apto: saved.apto || '', bloco: saved.bloco || '', complemento: saved.complemento || '' };
+  let c = String(saved.complemento || '');
+  const a = c.match(/\b(?:apartamento|apart|apto|apt|ape|ap)[\s.:,º°]*(?:n[uú]mero|n[º°.]*)?[\s.:]*(\d+[a-z]?)\b/i);
+  if (!a) return { moradia: 'casa', apto: '', bloco: '', complemento: c };
+  c = c.replace(a[0], ' ');
+  const b = c.match(/\b(bloco|bl|torre)[\s.:]*(\d+|[a-zà-ú]+)\b/i);
+  if (b) c = c.replace(b[0], ' ');
+  c = c.replace(/\s+/g, ' ').replace(/^[\s,.\-]+|[\s,.\-]+$/g, '');
+  return { moradia: 'apto', apto: a[1], bloco: b ? (/^torre/i.test(b[1]) ? 'Torre ' : '') + b[2] : '', complemento: c };
+}
+
 export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
   const settings = getSettings();
   const store = getStore();
@@ -28,10 +49,11 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
   let paymentInfoEnviado = false; // add_payment_info dispara 1x por checkout (evita re-disparo em retry)
 
   let saved = {}; try { saved = JSON.parse(localStorage.getItem('ams_cliente') || '{}'); } catch (e) {}
+  const casa = separarApto(saved);   // quem já digitou "Apto 42" no complemento volta com os campos certos
   const state = {
     step: 1, nome: saved.nome || '', telefone: saved.telefone || '',
     tipo: 'entrega', rua: saved.rua || '', numero: saved.numero || '', bairro: saved.bairro || '',
-    complemento: saved.complemento || '', referencia: saved.referencia || '', obs: '',
+    moradia: casa.moradia, apto: casa.apto, bloco: casa.bloco, complemento: casa.complemento, referencia: saved.referencia || '', obs: '',
     metodo: (saved.metodo && settings.pagamentos.includes(saved.metodo)) ? saved.metodo : settings.pagamentos[0], trocoPara: '', cupom: null,
   };
   const sub = cart.subtotal();
@@ -142,6 +164,25 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
       ]);
     };
 
+    // Casa ou apartamento (21/12/2026): no apartamento o número é obrigatório. O entregador acha a porta e a
+    // trava do cupom de primeira compra não confunde vizinhos do mesmo prédio (migração 0040).
+    const moradiaField = () => {
+      const seg2 = el('div', { style: 'display:flex;gap:8px' });
+      [['casa', '🏠 Casa'], ['apto', '🏢 Apartamento']].forEach(([m, txt]) => {
+        const b = el('button', { type: 'button', class: 'btn ' + (state.moradia === m ? 'btn-primary' : 'btn-ghost'), style: 'flex:1', text: txt });
+        b.addEventListener('click', () => { state.moradia = m; render(); });
+        seg2.append(b);
+      });
+      const kids = [el('div', { class: 'opt-head' }, el('div', { class: 't', text: 'Casa ou apartamento?' })), seg2];
+      if (state.moradia === 'apto') {
+        kids.push(el('div', { style: 'display:flex;gap:8px;margin-top:8px' }, [
+          el('div', { style: 'flex:1.2' }, inp('apto', 'Nº do apartamento')),
+          el('div', { style: 'flex:1' }, inp('bloco', 'Bloco ou torre')),
+        ]));
+      }
+      return el('div', { class: 'opt-group' }, kids);
+    };
+
     if (state.tipo === 'entrega') {
       const ruaNum = el('div', { style: 'display:flex;gap:8px' }, [
         el('div', { style: 'flex:3' }, inp('rua', 'Rua / Avenida')),
@@ -150,7 +191,8 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
       body.append(
         field('Rua e número', ruaNum),
         bairroField(),
-        field('Complemento', inp('complemento', 'Apto, bloco, casa, condomínio (opcional)')),
+        moradiaField(),
+        field('Complemento', inp('complemento', state.moradia === 'apto' ? 'Nome do prédio ou condomínio (opcional)' : 'Casa dos fundos, condomínio (opcional)')),
         field('Ponto de referência', inp('referencia', 'Perto de... / se condomínio, nome do morador')),
         el('div', { class: 'pill', style: 'margin-top:4px', html: '📍 Cidade <b>&nbsp;Votuporanga/SP</b>' }),
         el('div', { class: 'muted', style: 'font-size:.8rem;margin-top:6px', text: 'Entregas somente para Votuporanga/SP.' }),
@@ -168,6 +210,7 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
         if (state.rua.trim().length < 3) return toast('Informe a rua');
         if (!state.numero.trim()) return toast('Informe o número (ou S/N)');
         if (state.bairro.trim().length < 2) return toast('Informe o bairro');
+        if (state.moradia === 'apto' && !/\d/.test(state.apto)) return toast('Informe o número do apartamento');
       }
       state.step = 3; render();
     });
@@ -253,7 +296,7 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
     const obsTxt = state.obs.trim();
     let endereco = '';
     if (state.tipo === 'entrega') {
-      endereco = `${state.rua.trim()}, ${state.numero.trim()}${state.complemento.trim() ? ' - ' + state.complemento.trim() : ''} - ${state.bairro.trim()} - Votuporanga/SP${state.referencia.trim() ? ' (Ref: ' + state.referencia.trim() + ')' : ''}`;
+      endereco = `${state.rua.trim()}, ${state.numero.trim()}${complementoCompleto(state) ? ' - ' + complementoCompleto(state) : ''} - ${state.bairro.trim()} - Votuporanga/SP${state.referencia.trim() ? ' (Ref: ' + state.referencia.trim() + ')' : ''}`;
     }
     if (obsTxt) endereco += (endereco ? ' | ' : '') + 'Obs: ' + obsTxt;
     const order = {
@@ -267,7 +310,7 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
     };
     order.whatsappText = buildWhatsApp(order, store);
     // salva os dados do cliente no aparelho pra próxima vez
-    try { localStorage.setItem('ams_cliente', JSON.stringify({ nome: state.nome.trim(), telefone: state.telefone.trim(), rua: state.rua.trim(), numero: state.numero.trim(), bairro: state.bairro.trim(), complemento: state.complemento.trim(), referencia: state.referencia.trim(), metodo: state.metodo })); } catch (e) {}
+    try { localStorage.setItem('ams_cliente', JSON.stringify({ nome: state.nome.trim(), telefone: state.telefone.trim(), rua: state.rua.trim(), numero: state.numero.trim(), bairro: state.bairro.trim(), moradia: state.moradia, apto: state.apto.trim(), bloco: state.bloco.trim(), complemento: state.complemento.trim(), referencia: state.referencia.trim(), metodo: state.metodo })); } catch (e) {}
     try {
       const res = await submitOrder(order);
       order.id = res.id; order.numero = res.numero;

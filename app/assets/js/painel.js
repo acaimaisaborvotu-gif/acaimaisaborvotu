@@ -6,7 +6,7 @@
 
 import { CONFIG, hasSupabase } from './config.js';
 import { sb, statusManualEfetivo } from './data.js';
-import { printer } from './printing.js';
+import { printer, pagamentoSeparado, foneLegivel, tomarNaLoja } from './printing.js';
 import { pedidoComValorLoja } from './ifood-valores.js';
 import { vigiarVersao, voltouDeAtualizacao } from './painel-versao.js';
 import * as SEED from './menu-data.js';
@@ -392,7 +392,7 @@ function orderCard(o) {
     ]),
     el('div', { class: 'obody' }, [
       el('div', { class: 'ocust', text: o.customer_name }),
-      el('div', { class: 'oinfo', text: `${o.customer_phone} · ${o.delivery_type === 'retirada' ? 'Retirada' : 'Entrega'}` }),
+      el('div', { class: 'oinfo', text: `${foneLegivel(o.customer_phone)} · ${tomarNaLoja(o) ? '🍨 TOMAR NA LOJA' : o.delivery_type === 'retirada' ? 'Retirada' : 'Entrega'}` }),
       o.canal === 'ifood' ? ifoodCancelRecusado(o) : null,
       o.canal === 'ifood' ? ifoodDisputa(o) : null,
       o.canal === 'ifood' ? ifoodInfo(o) : null,
@@ -404,7 +404,8 @@ function orderCard(o) {
       o.address ? el('div', { class: 'oinfo', text: '📍 ' + o.address }) : null,
       o.canal === 'whatsapp' && o.atribuicao?.observacao ? el('div', { class: 'oinfo', text: '📝 ' + o.atribuicao.observacao }) : null,
       // Pix pelo WhatsApp (Lia): pago antes pela chave; a equipe confere o comprovante antes de mandar.
-      o.canal === 'whatsapp' && o.payment_method === 'pix' && !['entregue', 'cancelado'].includes(o.status)
+      faixaPagamentoSeparado(o),
+      o.canal === 'whatsapp' && o.payment_method === 'pix' && !pagamentoSeparado(o) && !['entregue', 'cancelado'].includes(o.status)
         ? el('div', { style: 'background:#c62828;color:#fff;border-radius:10px;padding:10px 12px;font-weight:800;font-size:1.05rem;margin:6px 0;text-align:center;line-height:1.25',
             html: '💸 PAGAMENTO EM PIX<br>CONFIRMAR O RECEBIMENTO<br><span style="font-weight:600;font-size:.8rem">Confira o comprovante na conversa do WhatsApp</span>' })
         : null,
@@ -532,6 +533,29 @@ function ifoodDisputa(o) {
 
 // Pedido do iFood: o que o entregador/atendente precisa ver (exigência da homologação:
 // pagamento com bandeira e troco, cupom e quem paga, CPF, código de coleta).
+// Pedido da Lia com cada um pagando o seu: vermelho para o Pix que a equipe confere, e abaixo o que o entregador
+// cobra. O nome vem do cliente: sempre como texto, nunca como html.
+function faixaPagamentoSeparado(o) {
+  if (['entregue', 'cancelado'].includes(o.status)) return null;
+  const ps = pagamentoSeparado(o);
+  if (!ps) return null;
+  const linha = (x, peso) => el('div', { style: 'display:flex;justify-content:space-between;gap:10px;font-weight:' + peso }, [
+    el('span', { text: x.nome + (x.rotulo ? ' (' + x.rotulo + ')' : '') }), el('span', { text: money(x.valor) }),
+  ]);
+  return el('div', { style: 'margin:6px 0' }, [
+    ps.pix.length ? el('div', { style: 'background:#c62828;color:#fff;border-radius:10px;padding:10px 12px;line-height:1.35' }, [
+      el('div', { style: 'font-weight:800;font-size:1.05rem;text-align:center;margin-bottom:4px', text: '💸 CONFERIR SE O PIX CAIU' }),
+      ...ps.pix.map((x) => linha({ ...x, rotulo: 'pagou no Pix' }, 800)),
+      el('div', { style: 'font-weight:600;font-size:.8rem;text-align:center;margin-top:4px', text: 'Confira o comprovante na conversa do WhatsApp' }),
+    ]) : null,
+    ps.cobrar.length ? el('div', { style: 'border:2px solid #c62828;border-radius:10px;padding:8px 12px;margin-top:6px;line-height:1.35' }, [
+      el('div', { style: 'font-weight:800;margin-bottom:2px', text: o.delivery_type === 'retirada' ? 'Cobrar na retirada' : 'Cobrar na entrega' }),
+      ...ps.cobrar.map((x) => linha({ ...x, rotulo: x.forma }, 600)),
+      linha({ nome: 'Total a cobrar', valor: ps.totalACobrar }, 800),
+    ]) : null,
+  ]);
+}
+
 function ifoodInfo(o) {
   const x = o.ifood_extra || {};
   const linhas = [];

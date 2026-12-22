@@ -11,7 +11,11 @@ const WIDTH = 32; // 58mm = 32 colunas (use 48 para 80mm)
 // Deixa a letra menor um pouco maior sem estourar as 32 colunas. Títulos seguem em 0x11 (maiores).
 const BODY = 0x01;
 
-const noAccent = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '');
+// A impressora só conhece letra comum: emoji e letra enfeitada saíam como lixo no papel. O nome que vem do WhatsApp
+// ("Fê 🌸", "𝓐𝓷𝓪") é onde isso mais aparece. NFKD troca a enfeitada pela comum; o que sobra fora do teclado sai.
+const noAccent = (s) => String(s ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'").replace(/[\u2010-\u2015]/g, '-').replace(/[\u2022\u00b7]/g, '-')
+  .replace(/[^\x00-\x7e]/g, '');
 const enc = new TextEncoder();
 
 // Construtor de comandos ESC/POS
@@ -33,7 +37,19 @@ class Ticket {
 const padNum = (n) => String(n ?? 0).padStart(3, '0');
 const money = (v) => 'R$ ' + (Number(v) || 0).toFixed(2).replace('.', ',');
 // Cabeçalho com tipo + número do pedido: "Pedido Entrega 001" / "Pedido Retirada 001"
-const pedidoLabel = (order) => 'Pedido ' + (order.delivery_type === 'retirada' ? 'Retirada' : 'Entrega') + ' ' + padNum(order.daily_number);
+// Pedido da Lia para tomar NA LOJA: na comanda é retirada, com a anotação (NF CRM, NOTA_NA_LOJA). A loja serve aberto, sem tampa.
+export const tomarNaLoja = (order) => order.canal === 'whatsapp' && /tomar na loja/i.test(String(order.atribuicao?.observacao || ''));
+const semNotaDaLoja = (s) => String(s || '').replace(/tomar na loja(?:\s*,\s*deixar aberto)?\s*\.?\s*/i, '').replace(/^[\s,.]+/, '').trim();
+const avisoNaLoja = (t, order) => {
+  if (!tomarNaLoja(order)) return;
+  t.size(0x11).bold(true).line('TOMAR NA LOJA');
+  if (/deixar aberto/i.test(order.atribuicao.observacao)) t.line('DEIXAR ABERTO');
+  t.size(BODY).bold(false);
+};
+const pedidoLabel = (order) => 'Pedido ' + (tomarNaLoja(order) ? 'Loja' : order.delivery_type === 'retirada' ? 'Retirada' : 'Entrega') + ' ' + padNum(order.daily_number);
+
+// O telefone que vem do WhatsApp chega cru ("5517996410108"): sai igual ao do site, "(17) 99641-0108".
+export const foneLegivel = (f) => { const m = String(f || '').match(/^55(\d{2})(\d{4,5})(\d{4})$/); return m ? '(' + m[1] + ') ' + m[2] + '-' + m[3] : String(f ?? ''); };
 
 // Pedido do iFood: linha de destaque com o número que o cliente vê no app do iFood.
 const ifoodLinha = (order) => (order.canal === 'ifood' ? '*** PEDIDO IFOOD' + (order.ifood_display_id ? ' #' + order.ifood_display_id : '') + ' ***' : null);
@@ -75,27 +91,95 @@ function bebidaLinha(b) {
 }
 const ehBebida = (it) => it && it.catId === 'bebidas';
 
+// Observação de cada item do pedido da Lia: a porta grava como bloco de texto "Obs: ...".
+const obsDoItem = (it) => (it.blocos || []).filter((b) => b && b.t !== 'sec' && /^obs:/i.test(String(b.txt || ''))).map((b) => String(b.txt).replace(/^obs:\s*/i, ''));
+
+// PAGAMENTO SEPARADO (pedido da Lia): quanto cobrar de cada pessoa, com a taxa ja dividida igual entre elas.
+// Mesma conta e mesmo formato do NF CRM (src/features/loja/pagamento-separado.ts): mudou um, muda o outro.
+// O nome vem da observação do item ("Martim" ou "Martim, sem granola"). Conta em centavos: a soma bate com o
+// total (a sobra de centavo vai nos primeiros). Item sem nome, ou uma pessoa só: devolve null e nao arrisca a conta.
+export function valorPorPessoa(order) {
+  const grupos = new Map();
+  for (const it of order.items || []) {
+    const nome = String(obsDoItem(it)[0] || '').split(/[,.;:(\n]| - /)[0].replace(/^(para|pra|pro)\s+(o\s+|a\s+)?/i, '').trim();
+    if (!nome) return null;
+    const k = noAccent(nome).toLowerCase();
+    const g = grupos.get(k) || { nome, cent: 0 };
+    g.cent += Math.round(Number(it.precoUnit || 0) * 100) * (it.qtd || 1);
+    grupos.set(k, g);
+  }
+  const lista = [...grupos.values()];
+  if (lista.length < 2) return null;
+  const total = Math.round(Number(order.total || 0) * 100);
+  const resto = total - lista.reduce((n, g) => n + g.cent, 0);   // taxa (menos desconto, se houver)
+  if (resto < 0) return null;
+  const base = Math.floor(resto / lista.length); const sobra = resto - base * lista.length;
+  // a forma de cada um vem na observação do pedido: "PAGAMENTO SEPARADO: Martim (Pix), Joao (Cartao)"
+  const formas = {};
+  for (const m of String(order.atribuicao?.observacao || '').replace(/^.*?pagamento\s+separado\s*:?/i, '').matchAll(/([^,.;:()]+)\(([^()]+)\)/g)) {
+    formas[noAccent(m[1].trim()).toLowerCase()] = m[2].trim();
+  }
+  return lista.map((g, i) => ({ nome: g.nome, forma: formas[noAccent(g.nome).toLowerCase()] || '', valor: (g.cent + base + (i < sobra ? 1 : 0)) / 100 }));
+}
+
+// Pedido da Lia com PAGAMENTO SEPARADO: quem pagou no Pix a equipe só confere (ninguém cobra de novo) e o resto o
+// entregador cobra. Usado aqui e na faixa vermelha do card do painel. Pedido comum, ou item sem dono: null.
+export function pagamentoSeparado(order) {
+  if (order.canal !== 'whatsapp' || !/pagamento\s+separado/i.test(String(order.atribuicao?.observacao || ''))) return null;
+  const partes = valorPorPessoa(order);
+  if (!partes) return null;
+  const ehPix = (x) => /^pix/i.test(x.forma) || (!x.forma && order.payment_method === 'pix');
+  const cobrar = partes.filter((x) => !ehPix(x));
+  return { pix: partes.filter(ehPix), cobrar, totalACobrar: Math.round(cobrar.reduce((n, x) => n + x.valor * 100, 0)) / 100 };
+}
+// "Maria Eduarda (Cartao)   R$ 23,67": nome comprido corta o NOME, nunca a forma nem o valor.
+const linhaPessoa = (nome, forma, valor) => {
+  const suf = forma ? ' (' + noAccent(forma) + ')' : ''; const val = money(valor);
+  return lr(noAccent(nome).slice(0, WIDTH - suf.length - val.length - 1) + suf, val);
+};
+// O que a cozinha precisa ler da observação geral do pedido da Lia: tudo, menos a parte do pagamento. No site isso não
+// existe (cada item tem a sua), mas a Lia pode anotar aqui o preparo ("metade iogurte, creme de pistache extra").
+export function obsParaCozinha(order) {
+  if (order.canal !== 'whatsapp') return '';
+  return semNotaDaLoja(order.atribuicao?.observacao)
+    .replace(/pagamento\s+separado\s*:?\s*(?:[^(),.]+\([^()]+\)\s*,?\s*)*\.?/i, '')
+    .replace(/(?:^|\.\s*)(?:pix na (?:maquininha|entrega)|levar (?:a )?maquininha|troco para [^.]+)\.?(?=\s|$)/gi, '.')
+    .replace(/^[\s.]+/, '').replace(/\s+/g, ' ').trim();
+}
+const formaCurta = (f) => String(f || '').split(',')[0].trim();                                   // "Dinheiro, troco para 50" -> "Dinheiro"
+const trocoDe = (f) => { const m = String(f || '').match(/troco\s+para\s+(.+)$/i); return m ? m[1].trim() : ''; };
+
 // ---- Via do entregador (1 via) ----
 export function deliveryTicket(order, store, rotulo) {
   const t = new Ticket();
   const totalItens = (order.items || []).reduce((n, it) => n + (ehBebida(it) ? bebidaLinha(it).qtd : (it.qtd || 1)), 0);
   const retirada = order.delivery_type === 'retirada';
   t.align(1).bold(true).size(0x11).line(noAccent(store?.nome || 'ACAI MAIS SABOR'));
-  t.size(0).line(rotulo || (retirada ? 'VIA DA RETIRADA' : 'VIA DO ENTREGADOR')).bold(false);
+  t.size(0).line(rotulo || (tomarNaLoja(order) ? 'VIA DO CAIXA' : retirada ? 'VIA DA RETIRADA' : 'VIA DO ENTREGADOR')).bold(false);
   t.size(0x11).bold(true).line(pedidoLabel(order)).size(BODY).bold(false);
   if (ifoodLinha(order)) t.bold(true).line(ifoodLinha(order)).bold(false);
+  avisoNaLoja(t, order);
   t.align(0).rule();
   t.line('Cliente: ' + order.customer_name);
-  t.line('Tel: ' + order.customer_phone);
+  t.line('Tel: ' + foneLegivel(order.customer_phone));
   if (!retirada && order.address) { t.bold(true); wrap('End: ' + order.address).forEach((l) => t.line(l)); t.bold(false); } // endereço em negrito p/ o entregador ler fácil
   else if (retirada && order.address) wrap(order.address).forEach((l) => t.line(l)); // na retirada o address carrega a observação do cliente
+  // Observação geral do pedido da Lia (ex.: PAGAMENTO SEPARADO). Antes só aparecia no card do painel (21/12/2026).
+  const obsPedido = order.canal === 'whatsapp' ? semNotaDaLoja(order.atribuicao?.observacao) : '';
+  const separado = /pagamento\s+separado/i.test(obsPedido);
+  const porPessoa = pagamentoSeparado(order);
+  // com o quadro de valores embaixo, a lista de nomes nao se repete aqui em cima
+  const obsCurta = porPessoa ? obsPedido.replace(/(pagamento\s+separado)\s*:\s*[^()]+\([^()]+\)(?:\s*,\s*[^(),.]+\([^()]+\))*/i, '$1') : obsPedido;
+  if (obsPedido) { t.bold(true); wrap('OBS: ' + noAccent(obsCurta)).forEach((l) => t.line(l)); t.bold(false); }
   // Itens com valor unitario (pra cobrar por copo / dividir a conta). 1 linha por item.
   t.bold(true).line('Itens na sacola: ' + totalItens).bold(false);
+  const donoDoItem = (it) => { if (separado) obsDoItem(it).forEach((o) => wrap('> ' + noAccent(o)).forEach((l) => t.line('   ' + l))); };   // de quem é o copo
   (order.items || []).forEach((it) => {
-    if (ehBebida(it) && bebidaLinha(it).txt) { const bl = bebidaLinha(it); t.line(lr(bl.qtd + 'x ' + noAccent(it.nome), money(it.precoUnit * (it.qtd || 1)))); return; }
+    if (ehBebida(it) && bebidaLinha(it).txt) { const bl = bebidaLinha(it); t.line(lr(bl.qtd + 'x ' + noAccent(it.nome), money(it.precoUnit * (it.qtd || 1)))); donoDoItem(it); return; }
     const q = it.qtd || 1;
     const right = money(it.precoUnit) + (q > 1 ? ' c/u' : '');
     t.line(lr(q + 'x ' + noAccent(it.nome), right));
+    donoDoItem(it);
   });
   // Aviso de bebida (que não vai pra produção): o entregador/atendente vê o que pegar.
   const bebidas = (order.items || []).filter((it) => it.catId === 'bebidas');
@@ -123,13 +207,20 @@ export function deliveryTicket(order, store, rotulo) {
   }
   const pg = { pix: 'PIX na entrega', cartao: 'Cartao na maquininha', dinheiro: 'Dinheiro' }[order.payment_method] || order.payment_method || '';
   // Pix pelo WhatsApp (Lia): o cliente paga antes, pela chave; a equipe confere o comprovante na conversa.
-  if (order.canal === 'whatsapp' && order.payment_method === 'pix') {
+  if (porPessoa) {
+    if (porPessoa.pix.length) {
+      t.size(0x11).bold(true).line('PIX: CONFERIR SE CAIU').size(BODY);
+      porPessoa.pix.forEach((x) => t.line(linhaPessoa(x.nome, 'pagou no Pix', x.valor)));
+      t.bold(false).line('Confira o comprovante na conversa');
+      t.line('Caiu? Nao cobrar de novo.').feed(1);
+    } else t.line('Pagamento: cada um paga o seu');
+  } else if (order.canal === 'whatsapp' && order.payment_method === 'pix') {
     t.size(0x11).bold(true);
     ['PIX PELO WHATSAPP', 'CONFIRMAR RECEBIMENTO'].forEach((l) => t.line(l));
     t.size(BODY).bold(false);
     t.line('Confira o comprovante na conversa');
   } else if (order.canal !== 'ifood') t.line('Pagamento: ' + pg);
-  if (order.payment_method === 'dinheiro' && order.change_for) {
+  if (!porPessoa && order.payment_method === 'dinheiro' && order.change_for) {
     const troco = parseFloat(String(order.change_for).replace(',', '.')) - Number(order.total);
     t.line('Troco para: R$ ' + order.change_for + (isFinite(troco) ? '  (troco ' + money(troco) + ')' : ''));
   }
@@ -137,6 +228,19 @@ export function deliveryTicket(order, store, rotulo) {
   if (!retirada) t.line('Taxa de entrega: ' + money(order.delivery_fee));
   if (Number(order.discount) > 0) t.line('Desconto' + (order.coupon ? ' (' + order.coupon + ')' : '') + ': -' + money(order.discount));
   t.size(0x11).bold(true).line('TOTAL: ' + money(order.total)).size(BODY).bold(false);
+  if (porPessoa && porPessoa.cobrar.length) {
+    t.feed(1).size(0x11).bold(true).line(tomarNaLoja(order) ? 'COBRAR NA LOJA' : retirada ? 'COBRAR NA RETIRADA' : 'COBRAR NA ENTREGA').size(BODY);
+    porPessoa.cobrar.forEach((x) => {
+      t.line(linhaPessoa(x.nome, formaCurta(x.forma), x.valor));
+      const tr = trocoDe(x.forma);
+      if (tr) {
+        const volta = parseFloat(tr.replace(/[^\d,.]/g, '').replace(',', '.')) - x.valor;
+        t.bold(false).line('   Troco para ' + noAccent(tr) + (isFinite(volta) && volta >= 0 ? ' (levar ' + money(volta) + ')' : '')).bold(true);
+      }
+    });
+    t.line(lr('Total a cobrar', money(porPessoa.totalACobrar))).bold(false);
+    if (!retirada) t.line('(a taxa ja esta dividida)');
+  } else if (porPessoa) t.feed(1).bold(true).line('Nada a cobrar se o Pix caiu').bold(false);
   t.rule();
   const tempo = order.eta_max || order.eta_min;
   if (tempo) {
@@ -155,13 +259,14 @@ export function bebidaTicket(order) {
   if (!bebidas.length) return null;
   const t = new Ticket();
   t.align(1).size(0x11).bold(true).line(pedidoLabel(order)).size(0).bold(false);
-  t.line('BEBIDAS - vai com a entrega');
+  t.line(tomarNaLoja(order) ? 'BEBIDAS - servir na loja' : 'BEBIDAS - vai com a entrega');
   t.align(0).rule();
   t.size(BODY).bold(true);
   bebidas.forEach((b) => {
     const sab = (b.blocos || []).find((x) => x.t === 'sec' && /sabor/i.test(x.nome || ''));
     const bl = bebidaLinha(b);
     t.line(bl.qtd + 'x ' + noAccent(b.nome) + noAccent(bl.txt));
+    if (order.canal === 'whatsapp') obsDoItem(b).forEach((o) => wrap('> ' + noAccent(o)).forEach((l) => t.line('   ' + l)));   // "bem gelada", de quem e
   });
   t.bold(false).size(0);
   t.line(''.padEnd(WIDTH, '='));
@@ -181,6 +286,7 @@ export function productionTickets(order) {
     t.align(1).size(0x11).bold(true).line(pedidoLabel(order)).size(BODY).bold(false);
     if (ifoodLinha(order)) t.bold(true).line(ifoodLinha(order)).bold(false);
     t.line('Producao ' + padNum(idx + 1) + ' - Item ' + String(idx + 1).padStart(2, '0') + ' de ' + String(total).padStart(2, '0'));
+    avisoNaLoja(t, order);
     t.align(0).rule();
     t.bold(true).size(0x11).line(it.nomeCozinha || it.nome).size(BODY).bold(false);   // nomeCozinha/blocosCozinha: iFood no padrão do cardápio (ifood-valores.js)
     const blocos = it.blocosCozinha || it.blocos || [];
@@ -189,11 +295,14 @@ export function productionTickets(order) {
         if (b.t === 'sec') { t.bold(true).line(noAccent(b.nome + ':')).bold(false); (b.itens || []).forEach((x) => t.line('  ' + noAccent(comTipo(b.nome, x)))); }
         else if (b.t === 'combo') { t.bold(true).line('Combinado:').line('  ' + noAccent(b.nome)).bold(false); if (b.desc) wrap(noAccent(b.desc)).forEach((l) => t.line(l)); }
         else if (b.t === 'obs') { t.feed(1).bold(true).line('OBS: ' + noAccent(b.txt)).bold(false); }
+        else if (order.canal === 'whatsapp' && /^obs:/i.test(String(b.txt || ''))) { t.feed(1).bold(true); wrap('OBS: ' + noAccent(String(b.txt).replace(/^obs:\s*/i, ''))).forEach((l) => t.line(l)); t.bold(false); }   // da Lia: em destaque, como a do site
         else t.line(noAccent(b.txt));
       });
     } else if (it.detalhes && it.detalhes.length) {
       it.detalhes.forEach((d) => t.line(noAccent(d)));   // pedidos antigos (formato anterior)
     }
+    const geral = obsParaCozinha(order);
+    if (geral) { t.feed(1).bold(true); wrap('OBS DO PEDIDO: ' + noAccent(geral)).forEach((l) => t.line(l)); t.bold(false); }
     // itens simples (bebida, chocolate quente) saem so com o nome, sem "Puro, sem acompanhamento"
     if (it.precoUnit != null) t.feed(1).bold(true).line('Valor: ' + money(it.precoUnit)).bold(false);
     t.line(''.padEnd(WIDTH, '='));
