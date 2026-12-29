@@ -132,6 +132,19 @@ export function pagamentoSeparado(order) {
   const cobrar = partes.filter((x) => !ehPix(x));
   return { pix: partes.filter(ehPix), cobrar, totalACobrar: Math.round(cobrar.reduce((n, x) => n + x.valor * 100, 0)) / 100 };
 }
+// Quem retira pela Íaça paga no caixa como quiser: a comanda guarda "cartao" só porque precisa de uma forma, e a anotação diz a verdade.
+export const pagaNoBalcao = (order) => order?.canal === 'whatsapp' && order.delivery_type === 'retirada' && /paga no balc[aã]o/i.test(String(order.atribuicao?.observacao || ''));
+
+// Pix pago ANTES de o pedido chegar, com a comanda mandando cobrar (site ou Íaça). Quem anota é o sistema, ao receber o comprovante no
+// WhatsApp (atribuicao.pago). caiu: null = a loja ainda não conferiu; true = não cobrar; false = cobrar normal. O pedido #36 de
+// 28/12/2026 foi cobrado duas vezes: o cliente pagou antes, o papel dizia "PIX na entrega" e a loja teve de devolver R$ 43,00.
+export function pixAntes(order) {
+  const p = order?.atribuicao?.pago;
+  if (!p || order.canal === 'ifood' || pagamentoSeparado(order)) return null;
+  const valor = Number(p.valor) || 0;
+  const falta = valor > 0 ? Math.max(0, Math.round((Number(order.total || 0) - valor) * 100) / 100) : 0;   // pagou menos: o resto se cobra
+  return { valor, falta, confere: valor > 0 && Math.abs(valor - Number(order.total || 0)) < 0.01, caiu: typeof p.caiu === 'boolean' ? p.caiu : null };
+}
 // "Maria Eduarda (Cartao)   R$ 23,67": nome comprido corta o NOME, nunca a forma nem o valor.
 const linhaPessoa = (nome, forma, valor) => {
   const suf = forma ? ' (' + noAccent(forma) + ')' : ''; const val = money(valor);
@@ -165,7 +178,9 @@ export function deliveryTicket(order, store, rotulo) {
   if (!retirada && order.address) { t.bold(true); wrap('End: ' + order.address).forEach((l) => t.line(l)); t.bold(false); } // endereço em negrito p/ o entregador ler fácil
   else if (retirada && order.address) wrap(order.address).forEach((l) => t.line(l)); // na retirada o address carrega a observação do cliente
   // Observação geral do pedido da Lia (ex.: PAGAMENTO SEPARADO). Antes só aparecia no card do painel (21/12/2026).
-  const obsPedido = order.canal === 'whatsapp' ? semNotaDaLoja(order.atribuicao?.observacao) : '';
+  const antes = pixAntes(order), obsBruta = order.canal === 'whatsapp' ? semNotaDaLoja(order.atribuicao?.observacao) : '';
+  // tudo pago: a nota de como cobrar não sai, para o papel não dizer duas coisas
+  const obsPedido = antes?.caiu === true && !antes.falta ? obsBruta.replace(/(?:pix na (?:maquininha|entrega)|paga no balc[aã]o|troco para combinar na hora)\s*\.?\s*/gi, '').trim() : obsBruta;
   const separado = /pagamento\s+separado/i.test(obsPedido);
   const porPessoa = pagamentoSeparado(order);
   // com o quadro de valores embaixo, a lista de nomes nao se repete aqui em cima
@@ -205,7 +220,7 @@ export function deliveryTicket(order, store, rotulo) {
     if (x.localizador) t.line('Localizador: ' + x.localizador);
     if (x.cpf_cnpj) t.line('CPF/CNPJ na nota: ' + x.cpf_cnpj);
   }
-  const pg = { pix: 'PIX na entrega', cartao: 'Cartao na maquininha', dinheiro: 'Dinheiro' }[order.payment_method] || order.payment_method || '';
+  const pg = pagaNoBalcao(order) ? 'no balcao, na hora' : { pix: 'PIX na entrega', cartao: 'Cartao na maquininha', dinheiro: 'Dinheiro' }[order.payment_method] || order.payment_method || '';
   // Pix pelo WhatsApp (Lia): o cliente paga antes, pela chave; a equipe confere o comprovante na conversa.
   if (porPessoa) {
     if (porPessoa.pix.length) {
@@ -214,14 +229,24 @@ export function deliveryTicket(order, store, rotulo) {
       t.bold(false).line('Confira o comprovante na conversa');
       t.line('Caiu? Nao cobrar de novo.').feed(1);
     } else t.line('Pagamento: cada um paga o seu');
+  } else if (antes && antes.caiu === true) {
+    t.size(0x11).bold(true);
+    (antes.falta ? ['PAGO EM PARTE', 'COBRAR ' + money(antes.falta)] : ['JA PAGO NO PIX', 'NAO COBRAR']).forEach((l) => t.line(l));
+    t.size(BODY).bold(false);
+    if (!antes.confere && antes.valor > 0) t.line('Pix de ' + money(antes.valor) + ' ja recebido');
+  } else if (antes && antes.caiu === null) {
+    t.size(0x11).bold(true).line('PIX: CONFERIR SE CAIU').size(BODY).bold(false);
+    t.line('Cliente mandou comprovante' + (antes.valor > 0 ? ' de ' + money(antes.valor) : ''));
+    t.line('Caiu? Nao cobrar de novo.');
   } else if (order.canal === 'whatsapp' && order.payment_method === 'pix') {
     t.size(0x11).bold(true);
     ['PIX PELO WHATSAPP', 'CONFIRMAR RECEBIMENTO'].forEach((l) => t.line(l));
     t.size(BODY).bold(false);
     t.line('Confira o comprovante na conversa');
   } else if (order.canal !== 'ifood') t.line('Pagamento: ' + pg);
-  if (!porPessoa && order.payment_method === 'dinheiro' && order.change_for) {
-    const troco = parseFloat(String(order.change_for).replace(',', '.')) - Number(order.total);
+  const aCobrar = antes?.caiu === true ? antes.falta : Number(order.total);   // o Pix que caiu não se cobra: o troco é sobre o que falta
+  if (!porPessoa && aCobrar > 0 && order.payment_method === 'dinheiro' && order.change_for) {
+    const troco = parseFloat(String(order.change_for).replace(',', '.')) - aCobrar;
     t.line('Troco para: R$ ' + order.change_for + (isFinite(troco) ? '  (troco ' + money(troco) + ')' : ''));
   }
   t.line('Subtotal: ' + money(order.subtotal));
@@ -436,6 +461,13 @@ export const printer = {
     const bebida = bebidaTicket(order); // sai logo após a via do entregador, pra grampear junto
     const jobs = [...vias, ...(bebida ? [bebida] : []), ...productionTickets(order)];
     if (pcfg.method === 'serial') { for (const j of jobs) { await this.writeSerial(j); await new Promise((r) => setTimeout(r, 250)); } }
+    else { await this.qzPrint(jobs); }
+    return jobs.length;
+  },
+  // Só a via do entregador, quando o pagamento mudou depois de impressa.
+  async printEntrega(order, store) {
+    const jobs = [deliveryTicket(order, store, (order.delivery_type === 'retirada' ? 'RETIRADA' : 'ENTREGADOR') + ': VALE ESTA VIA')];
+    if (pcfg.method === 'serial') { for (const j of jobs) await this.writeSerial(j); }
     else { await this.qzPrint(jobs); }
     return jobs.length;
   },

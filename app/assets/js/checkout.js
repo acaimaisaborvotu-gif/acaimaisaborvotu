@@ -54,12 +54,21 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
     step: 1, nome: saved.nome || '', telefone: saved.telefone || '',
     tipo: 'entrega', rua: saved.rua || '', numero: saved.numero || '', bairro: saved.bairro || '',
     moradia: casa.moradia, apto: casa.apto, bloco: casa.bloco, complemento: casa.complemento, referencia: saved.referencia || '', obs: '',
-    metodo: (saved.metodo && settings.pagamentos.includes(saved.metodo)) ? saved.metodo : settings.pagamentos[0], trocoPara: '', cupom: null,
+    metodo: (saved.metodo && settings.pagamentos.includes(saved.metodo)) ? saved.metodo : settings.pagamentos[0], trocoPara: '', cupom: null, cupomDigitado: '', cupomRecusa: '',
   };
   const sub = cart.subtotal();
   const taxa = () => (state.tipo === 'entrega' ? taxaBairro(state.bairro, settings) : 0);
   const desconto = () => state.cupom?.desconto || 0;
   const total = () => Math.max(0, sub + taxa() - desconto());
+  // Quem decide é o servidor (migração 0024): é a MESMA regra que o place_order aplica, então o que aparece aqui é o que vai ser
+  // cobrado. Cobre mínimo, cupom desativado, "1ª compra" e "1x por pessoa". Devolve { ok, msg } e redesenha a tela.
+  async function aplicarCupom() {
+    const r = await validarCupomServidor(state.cupomDigitado, sub, state.telefone);
+    if (r.ok) { state.cupom = r; state.cupomDigitado = ''; }
+    state.cupomRecusa = r.ok ? '' : r.msg;
+    render();
+    return r;
+  }
 
   // shell
   const overlay = el('div', { class: 'overlay' });
@@ -247,17 +256,13 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
         el('button', { class: 'btn btn-ghost mini', type: 'button', text: 'Remover', onclick: () => { state.cupom = null; render(); } }),
       ]));
     } else {
-      const inp = el('input', { style: inputStyle + ';text-transform:uppercase;flex:1', placeholder: 'Tem um cupom? Digite aqui', value: '' });
-      const aplicar = async () => {
-        // O servidor decide (migração 0024): é a MESMA regra que o place_order aplica,
-        // então o que aparece aqui é o que vai ser cobrado. Cobre mínimo, cupom
-        // desativado, "1ª compra" e "1x por pessoa".
-        const r = await validarCupomServidor(inp.value, sub, state.telefone);
-        if (!r.ok) return toast(r.msg);
-        state.cupom = r; toast(r.msg); render();
-      };
+      // o que foi digitado fica guardado: trocar a forma de pagamento redesenha a tela e apagava o cupom
+      const inp = el('input', { style: inputStyle + ';text-transform:uppercase;flex:1', placeholder: 'Tem um cupom? Digite aqui', value: state.cupomDigitado });
+      inp.addEventListener('input', () => { state.cupomDigitado = inp.value; });
+      const aplicar = async () => { toast((await aplicarCupom()).msg); };
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); aplicar(); } });
       cupomBox.append(el('div', { style: 'display:flex;gap:8px' }, [inp, el('button', { class: 'btn btn-ghost', type: 'button', style: 'flex:0 0 auto', text: 'Aplicar', onclick: aplicar })]));
+      if (state.cupomRecusa) cupomBox.append(el('div', { style: 'color:#c0392b;font-size:.85rem;font-weight:700;margin-top:8px', text: state.cupomRecusa }));
     }
     body.append(cupomBox);
 
@@ -283,6 +288,19 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
       if (abaixoMin) return toast(`Pedido mínimo de ${money(min)}`);
       const esg = esgotadosNaSacola(items);
       if (esg.length) return toast(`Esgotou: ${esg.join(', ')}. Tire da sacola pra enviar o pedido.`);
+      // digitou o cupom e não tocou em "Aplicar" (pedido #32, 28/12/2026: foi sem o desconto e a cliente cancelou): aplica agora,
+      // mostra o total novo e espera outro toque. Recusado: diz o motivo e o próximo toque manda sem cupom.
+      if (!state.cupom && state.cupomDigitado.trim()) {
+        const codigo = state.cupomDigitado.trim().toUpperCase();
+        const btn = foot.querySelector('button.btn-primary');
+        btn.disabled = true; btn.innerHTML = 'Conferindo o cupom...';
+        const r = await aplicarCupom();
+        if (r.ok) return toast('Cupom aplicado 🥳 Confira e toque em Enviar');
+        state.cupomDigitado = '';
+        state.cupomRecusa = `${codigo}: ${r.msg}. Para enviar sem o cupom, toque em "Enviar pedido" de novo.`;
+        render();
+        return toast(r.msg);
+      }
       if (!paymentInfoEnviado) { paymentInfoEnviado = true; track.addPaymentInfo(items, total(), state.metodo, state.cupom?.codigo, state.telefone, state.nome); }
       await finalize();
     }, !aberto || abaixoMin);
@@ -341,7 +359,8 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
       const msg = String(e?.message || '');
       if (msg.includes('CUPOM_INVALIDO')) {
         state.cupom = null;
-        toast(msg.split('CUPOM_INVALIDO:').pop().trim() || 'Cupom inválido');
+        state.cupomRecusa = msg.split('CUPOM_INVALIDO:').pop().trim() || 'Cupom inválido';
+        toast(state.cupomRecusa);
         render();
         return;
       }

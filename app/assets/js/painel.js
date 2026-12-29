@@ -6,7 +6,7 @@
 
 import { CONFIG, hasSupabase } from './config.js';
 import { sb, statusManualEfetivo } from './data.js';
-import { printer, pagamentoSeparado, foneLegivel, tomarNaLoja } from './printing.js';
+import { printer, pagamentoSeparado, pixAntes, pagaNoBalcao, foneLegivel, tomarNaLoja } from './printing.js';
 import { pedidoComValorLoja } from './ifood-valores.js';
 import { vigiarVersao, voltouDeAtualizacao } from './painel-versao.js';
 import * as SEED from './menu-data.js';
@@ -405,7 +405,8 @@ function orderCard(o) {
       o.canal === 'whatsapp' && o.atribuicao?.observacao ? el('div', { class: 'oinfo', text: '📝 ' + o.atribuicao.observacao }) : null,
       // Pix pelo WhatsApp (Lia): pago antes pela chave; a equipe confere o comprovante antes de mandar.
       faixaPagamentoSeparado(o),
-      o.canal === 'whatsapp' && o.payment_method === 'pix' && !pagamentoSeparado(o) && !['entregue', 'cancelado'].includes(o.status)
+      faixaPixAntes(o),
+      o.canal === 'whatsapp' && o.payment_method === 'pix' && !pagamentoSeparado(o) && !pixAntes(o) && !['entregue', 'cancelado'].includes(o.status)
         ? el('div', { style: 'background:#c62828;color:#fff;border-radius:10px;padding:10px 12px;font-weight:800;font-size:1.05rem;margin:6px 0;text-align:center;line-height:1.25',
             html: '💸 PAGAMENTO EM PIX<br>CONFIRMAR O RECEBIMENTO<br><span style="font-weight:600;font-size:.8rem">Confira o comprovante na conversa do WhatsApp</span>' })
         : null,
@@ -418,7 +419,7 @@ function orderCard(o) {
       })(),
       el('div', { class: 'oitems' }, (o.items || []).map((it) => el('div', { class: 'it', html: `<b>${it.qtd}x ${escapeHtml(it.nome)}</b>${it.detalhes?.length ? `<small>${escapeHtml(it.detalhes.join(', '))}</small>` : ''}` }))),
       el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, [
-        el('span', { class: 'tag-pay', text: ({ pix: 'PIX', cartao: 'Cartão', dinheiro: 'Dinheiro' }[o.payment_method] || o.payment_method || '') + (o.payment_method === 'dinheiro' && o.change_for ? ` (troco p/ R$ ${o.change_for})` : '') }),
+        el('span', { class: 'tag-pay', text: (pagaNoBalcao(o) ? 'Paga no balcão' : { pix: 'PIX', cartao: 'Cartão', dinheiro: 'Dinheiro' }[o.payment_method] || o.payment_method || '') + (o.payment_method === 'dinheiro' && o.change_for ? ` (troco p/ R$ ${o.change_for})` : '') }),
         o.printed ? el('span', { class: 'tag-pay', style: 'background:rgba(43,174,102,.12);color:var(--ok)', text: '🖨 impresso' }) : null,
       ]),
       Number(o.discount) > 0 ? el('div', { class: 'oinfo', style: 'color:var(--ok)', text: `Desconto${o.coupon ? ' (' + o.coupon + ')' : ''}: -${money(o.discount)}` }) : null,
@@ -554,6 +555,40 @@ function faixaPagamentoSeparado(o) {
       linha({ nome: 'Total a cobrar', valor: ps.totalACobrar }, 800),
     ]) : null,
   ]);
+}
+
+// O cliente mandou o Pix antes e o papel manda cobrar: a loja confere no banco e responde aqui. "Caiu" já imprime a via certa.
+function faixaPixAntes(o) {
+  const p = pixAntes(o);
+  if (!p || ['entregue', 'cancelado'].includes(o.status)) return null;
+  const caixa = 'border-radius:10px;padding:10px 12px;font-weight:800;margin:6px 0;text-align:center;line-height:1.3;';
+  const mudar = (txt, v) => el('button', { class: 'btn btn-ghost mini', type: 'button', style: 'margin-top:8px;background:#fff', text: txt, onclick: () => responderPix(o, v) });   // toque errado, ou caiu depois
+  if (p.caiu === true) return el('div', { style: caixa + 'background:#1e8e4e;color:#fff;font-size:1.05rem' }, [el('div', { text: p.falta ? `✅ PIX DE ${money(p.valor)} CAIU: COBRAR SÓ ${money(p.falta)}` : '✅ JÁ PAGO NO PIX: NÃO COBRAR' }), mudar('Foi engano, não caiu', false)]);
+  if (p.caiu === false) return el('div', { style: caixa + 'border:2px solid #c62828;color:#c62828' }, [el('div', { text: 'O Pix não caiu: cobrar normalmente' }), mudar('✅ Caiu depois, imprimir de novo', true)]);
+  return el('div', { style: caixa + 'background:#c62828;color:#fff' }, [
+    el('div', { style: 'font-size:1.05rem', text: `💸 O CLIENTE MANDOU O PIX${p.valor > 0 ? ': ' + money(p.valor) : ''}` }),
+    p.confere || !p.valor ? null : el('div', { style: 'font-size:.85rem', text: p.falta ? `⚠ O total é ${money(o.total)}: faltam ${money(p.falta)}` : `⚠ Diferente do total (${money(o.total)})` }),
+    el('div', { style: 'font-weight:600;font-size:.8rem;margin-top:2px', text: (o.canal === 'whatsapp' && o.payment_method === 'pix' ? 'Confira se caiu' : 'O papel ainda manda cobrar. Confira se caiu') + ' e responda aqui:' }),
+    el('div', { style: 'display:flex;gap:8px;margin-top:8px' }, [
+      el('button', { class: 'btn mini', type: 'button', style: 'flex:1 1 0;min-width:0;padding:10px 8px;white-space:normal;line-height:1.15;background:#fff;color:#1e8e4e;font-weight:800', text: p.falta ? '✅ Caiu, imprimir de novo' : '✅ Caiu, imprimir JÁ PAGO', onclick: () => responderPix(o, true) }),
+      el('button', { class: 'btn mini', type: 'button', style: 'flex:0 1 auto;padding:10px 12px;background:rgba(255,255,255,.2);color:#fff;font-weight:700', text: 'Não caiu', onclick: () => responderPix(o, false) }),
+    ]),
+  ]);
+}
+let respondendoPix = false;   // dois toques em "Caiu" não imprimem duas vias
+async function responderPix(o, caiu) {
+  if (respondendoPix) return; respondendoPix = true;
+  try { await gravarRespostaDoPix(o, caiu); } finally { respondendoPix = false; }
+}
+async function gravarRespostaDoPix(o, caiu) {
+  const tinhaCaido = o.atribuicao?.pago?.caiu === true;
+  const atribuicao = { ...(o.atribuicao || {}), pago: { ...(o.atribuicao?.pago || {}), caiu, conferido_em: new Date().toISOString() } };
+  const { error } = await client.from('orders').update({ atribuicao }).eq('id', o.id);
+  if (error) return toast('Não consegui salvar. Tente de novo.');
+  o.atribuicao = atribuicao; renderOrders();
+  if (!caiu) return toast(tinhaCaido ? 'Avise o entregador: é para cobrar' : 'Certo: o entregador cobra normalmente');
+  try { await printer.printEntrega(valorLoja(o), store); toast('Impressa: troque a via que está na sacola'); }
+  catch (e) { toast('Marcado como pago. Não consegui imprimir: avise o entregador para não cobrar'); }
 }
 
 function ifoodInfo(o) {
