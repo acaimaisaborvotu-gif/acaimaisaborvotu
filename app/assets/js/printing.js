@@ -37,8 +37,10 @@ class Ticket {
 const padNum = (n) => String(n ?? 0).padStart(3, '0');
 const money = (v) => 'R$ ' + (Number(v) || 0).toFixed(2).replace('.', ',');
 // Cabeçalho com tipo + número do pedido: "Pedido Entrega 001" / "Pedido Retirada 001"
+// Pedido anotado pela casa (a Íaça ou a equipe no PDV): a observação geral do pedido vai no papel.
+const daCasa = (order) => order?.canal === 'whatsapp' || order?.canal === 'pdv';
 // Pedido da Lia para tomar NA LOJA: na comanda é retirada, com a anotação (NF CRM, NOTA_NA_LOJA). A loja serve aberto, sem tampa.
-export const tomarNaLoja = (order) => order.canal === 'whatsapp' && /tomar na loja/i.test(String(order.atribuicao?.observacao || ''));
+export const tomarNaLoja = (order) => daCasa(order) && /tomar na loja/i.test(String(order.atribuicao?.observacao || ''));
 const semNotaDaLoja = (s) => String(s || '').replace(/tomar na loja(?:\s*,\s*deixar aberto)?\s*\.?\s*/i, '').replace(/^[\s,.]+/, '').trim();
 const avisoNaLoja = (t, order) => {
   if (!tomarNaLoja(order)) return;
@@ -153,7 +155,8 @@ const linhaPessoa = (nome, forma, valor) => {
 // O que a cozinha precisa ler da observação geral do pedido da Lia: tudo, menos a parte do pagamento. No site isso não
 // existe (cada item tem a sua), mas a Lia pode anotar aqui o preparo ("metade iogurte, creme de pistache extra").
 export function obsParaCozinha(order) {
-  if (order.canal !== 'whatsapp') return '';
+  if (!daCasa(order)) return '';
+  if (order.canal === 'pdv') return semNotaDaLoja(order.atribuicao?.observacao);   // recado escrito à mão pela equipe: a cozinha lê inteiro
   return semNotaDaLoja(order.atribuicao?.observacao)
     .replace(/pagamento\s+separado\s*:?\s*(?:[^(),.]+\([^()]+\)\s*,?\s*)*\.?/i, '')
     .replace(/(?:^|\.\s*)(?:pix na (?:maquininha|entrega)|levar (?:a )?maquininha|troco para [^.]+)\.?(?=\s|$)/gi, '.')
@@ -174,11 +177,11 @@ export function deliveryTicket(order, store, rotulo) {
   avisoNaLoja(t, order);
   t.align(0).rule();
   t.line('Cliente: ' + order.customer_name);
-  t.line('Tel: ' + foneLegivel(order.customer_phone));
+  if (order.customer_phone) t.line('Tel: ' + foneLegivel(order.customer_phone));
   if (!retirada && order.address) { t.bold(true); wrap('End: ' + order.address).forEach((l) => t.line(l)); t.bold(false); } // endereço em negrito p/ o entregador ler fácil
   else if (retirada && order.address) wrap(order.address).forEach((l) => t.line(l)); // na retirada o address carrega a observação do cliente
   // Observação geral do pedido da Lia (ex.: PAGAMENTO SEPARADO). Antes só aparecia no card do painel (21/12/2026).
-  const antes = pixAntes(order), obsBruta = order.canal === 'whatsapp' ? semNotaDaLoja(order.atribuicao?.observacao) : '';
+  const antes = pixAntes(order), obsBruta = daCasa(order) ? semNotaDaLoja(order.atribuicao?.observacao) : '';
   // tudo pago: a nota de como cobrar não sai, para o papel não dizer duas coisas
   const obsPedido = antes?.caiu === true && !antes.falta ? obsBruta.replace(/(?:pix na (?:maquininha|entrega)|paga no balc[aã]o|troco para combinar na hora)\s*\.?\s*/gi, '').trim() : obsBruta;
   const separado = /pagamento\s+separado/i.test(obsPedido);
@@ -220,7 +223,7 @@ export function deliveryTicket(order, store, rotulo) {
     if (x.localizador) t.line('Localizador: ' + x.localizador);
     if (x.cpf_cnpj) t.line('CPF/CNPJ na nota: ' + x.cpf_cnpj);
   }
-  const pg = pagaNoBalcao(order) ? 'no balcao, na hora' : { pix: 'PIX na entrega', cartao: 'Cartao na maquininha', dinheiro: 'Dinheiro' }[order.payment_method] || order.payment_method || '';
+  const pg = pagaNoBalcao(order) ? 'no balcao, na hora' : order.canal === 'pdv' && retirada ? ({ pix: 'PIX', cartao: 'Cartao', dinheiro: 'Dinheiro' }[order.payment_method] || '') + ', no balcao' : { pix: 'PIX na entrega', cartao: 'Cartao na maquininha', dinheiro: 'Dinheiro' }[order.payment_method] || order.payment_method || '';
   // Pix pelo WhatsApp (Lia): o cliente paga antes, pela chave; a equipe confere o comprovante na conversa.
   if (porPessoa) {
     if (porPessoa.pix.length) {
@@ -231,9 +234,10 @@ export function deliveryTicket(order, store, rotulo) {
     } else t.line('Pagamento: cada um paga o seu');
   } else if (antes && antes.caiu === true) {
     t.size(0x11).bold(true);
-    (antes.falta ? ['PAGO EM PARTE', 'COBRAR ' + money(antes.falta)] : ['JA PAGO NO PIX', 'NAO COBRAR']).forEach((l) => t.line(l));
+    (antes.falta ? ['PAGO EM PARTE', 'COBRAR ' + money(antes.falta)] : [order.canal === 'pdv' ? 'JA PAGO' : 'JA PAGO NO PIX', 'NAO COBRAR']).forEach((l) => t.line(l));
     t.size(BODY).bold(false);
-    if (!antes.confere && antes.valor > 0) t.line('Pix de ' + money(antes.valor) + ' ja recebido');
+    if (order.canal === 'pdv' && !order.atribuicao.pago.conferido_em) t.line('Pago em ' + ({ pix: 'Pix', cartao: 'Cartao', dinheiro: 'Dinheiro' }[order.payment_method] || order.payment_method));   // para o fechamento do caixa; pagou depois de lançar, a forma pode ser outra
+    else if (!antes.confere && antes.valor > 0) t.line('Pix de ' + money(antes.valor) + ' ja recebido');
   } else if (antes && antes.caiu === null) {
     t.size(0x11).bold(true).line('PIX: CONFERIR SE CAIU').size(BODY).bold(false);
     t.line('Cliente mandou comprovante' + (antes.valor > 0 ? ' de ' + money(antes.valor) : ''));
@@ -422,7 +426,7 @@ export const printer = {
   // ---- QZ Tray ----
   async qzListPrinters() { const qz = await qzConnect(); return await qz.printers.find(); },
   async qzPrint(jobs) {
-    const qz = _qz || await qzConnect();
+    const qz = _qz?.websocket.isActive() ? _qz : await qzConnect();   // o QZ caiu e voltou: reconecta, sem precisar de F5
     if (!pcfg.printer) throw new Error('Escolha a impressora primeiro');
     const config = qz.configs.create(pcfg.printer);
     const data = jobs.map((b) => ({ type: 'raw', format: 'base64', data: bytesToB64(b) }));

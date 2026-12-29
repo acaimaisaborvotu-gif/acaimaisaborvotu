@@ -244,7 +244,7 @@ export function openProduct(item, onAdd, priceOverride) {
   if (item.desc) body.append(el('div', { class: 'sheet-desc', text: item.desc }));
 
   if (item.tipo === 'monte') {
-    const g1 = el('div', { class: 'opt-group' }); g1.append(groupHead('Tamanho', promoMl ? `Promoção no ${promoMl}ml` : null, 'req'), sizePicker(M.RECIPIENTES, state, () => recompute(), promoMl));
+    const g1 = el('div', { class: 'opt-group' }); g1.append(groupHead('Tamanho', promoMl ? `Promoção no ${promoMl}ml` : null, 'req'), sizePicker(item.recipientes || M.RECIPIENTES, state, () => recompute(), promoMl));
     body.append(g1);
     body.append(baseGroup(state));
     acompGroupsOrdered().forEach((g) => body.append(acompGroup(g, state)));
@@ -335,7 +335,8 @@ export function openProduct(item, onAdd, priceOverride) {
 
   function precoUnit() {
     let p = 0;
-    if (item.tipo === 'simples') { p = Number.isFinite(priceOverride) ? priceOverride : item.raw.preco; if (temAcomp) p += acompSum(); return p; }
+    // oferta de produto simples com opções (fondue, lata): o preço é o que está no cartão
+    if (item.tipo === 'simples') { p = Number.isFinite(priceOverride) ? priceOverride : Number(promo?.preco) > 0 ? Number(promo.preco) : item.raw.preco; if (temAcomp) p += acompSum(); return p; }
     // Promoção de montável: o preço da oferta substitui base + tamanho (que está travado).
     // O que a pessoa acrescenta depois (acompanhamento, sabor extra, bola extra) soma por cima.
     if (promo) {
@@ -347,7 +348,7 @@ export function openProduct(item, onAdd, priceOverride) {
     }
     if (item.tipo === 'combo') p += item.raw.valorBase;
     if (item.tipo === 'monte' || item.tipo === 'combo' || item.tipo === 'frape') {
-      const recs = item.tipo === 'combo' ? comboRecips() : item.tipo === 'frape' ? [{ tamanhos: M.FRAPE.tamanhos }] : M.RECIPIENTES;
+      const recs = item.tipo === 'combo' ? comboRecips() : item.tipo === 'frape' ? [{ tamanhos: M.FRAPE.tamanhos }] : item.recipientes || M.RECIPIENTES;   // recipientes: a barca, só no PDV
       const t = recs.flatMap((r) => r.tamanhos).find((x) => x.id === state.tamanhoId);
       if (t) p += t.preco;
       p += acompSum();
@@ -403,8 +404,9 @@ function buildLine(item, state, unit, temAcomp) {
   let tamanho = null;         // tamanho do copo/produto, p/ relatório (vendas por tamanho)
 
   if (item.tipo === 'monte') {
-    const t = M.RECIPIENTES.flatMap((r) => r.tamanhos).find((x) => x.id === state.tamanhoId);
-    const recip = M.RECIPIENTES.find((r) => r.tamanhos.some((x) => x.id === state.tamanhoId));
+    const recs = item.recipientes || M.RECIPIENTES;
+    const t = recs.flatMap((r) => r.tamanhos).find((x) => x.id === state.tamanhoId);
+    const recip = recs.find((r) => r.tamanhos.some((x) => x.id === state.tamanhoId));
     titulo = `${recip.nome} ${t.ml}ml`;
     blocos.push(baseBloco(state));
     if (!acompBlocos.length) blocos.push({ t: 'txt', txt: 'Sem acompanhamento' });

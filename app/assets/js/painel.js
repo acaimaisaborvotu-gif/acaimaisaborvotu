@@ -9,6 +9,7 @@ import { sb, statusManualEfetivo } from './data.js';
 import { printer, pagamentoSeparado, pixAntes, pagaNoBalcao, foneLegivel, tomarNaLoja } from './printing.js';
 import { pedidoComValorLoja } from './ifood-valores.js';
 import { vigiarVersao, voltouDeAtualizacao } from './painel-versao.js';
+import { renderPDV, pdvAberto, pdvAvisos, pdvNaoImprimiu } from './pdv.js';
 import * as SEED from './menu-data.js';
 import { el, money, toast, escapeHtml, imgUrl } from './util.js';
 import { renderClientes } from './crm.js';
@@ -42,6 +43,8 @@ const STATUS_COLOR = { novo: 'var(--magenta)', aceito: 'var(--warn)', producao: 
 // Próximo passo do pedido. Retirada pula "saiu para entrega" (vai de Pronto direto pra Retirado).
 function nextStep(o) {
   const s = STATUS[o.status]; if (!s || !s.next) return null;
+  // balcão: entregou na mão, um toque tira da lista
+  if (o.canal === 'pdv' && o.delivery_type === 'retirada') return { next: 'entregue', action: 'Entregue' };
   if (o.delivery_type === 'retirada' && o.status === 'pronto') return { next: 'entregue', action: 'Marcar retirada' };
   return { next: s.next, action: s.action };
 }
@@ -86,9 +89,9 @@ async function loadAll() {
 // Recarga automática (painel-versao.js) só quando não atrapalha ninguém.
 let imprimindo = false;
 function podeRecarregar() {
-  if (tab !== 'pedidos' || imprimindo || !session) return false;
+  if (!['pedidos', 'pdv'].includes(tab) || imprimindo || !session || pdvAberto()) return false;   // no meio de um lançamento não recarrega
   const foco = document.activeElement;
-  if (foco && /^(INPUT|TEXTAREA|SELECT)$/.test(foco.tagName)) return false;
+  if (foco && !foco.closest('.pdv') && /^(INPUT|TEXTAREA|SELECT)$/.test(foco.tagName)) return false;   // a busca do PDV parado fica com o foco a noite toda
   return !orders.some((o) => o.status === 'novo' && !ehTeste(o));   // pedido esperando aceite: espera aceitarem
 }
 // Depois da recarga o navegador pode bloquear o som até alguém tocar na tela.
@@ -144,7 +147,7 @@ function subscribeOrders() {
   channel?.unsubscribe();
   channel = client.channel('painel-orders')
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders', filter: `store_slug=eq.${STORE_SLUG}` }, (p) => {
-      orders.unshift(p.new); if (!ehTeste(p.new) && p.new.status !== 'cancelado') alertNew(); renderOrders();   // pedido da loja de TESTE do iFood não toca alarme; pedido que já chega cancelado também não
+      if (!orders.some((o) => o.id === p.new.id)) orders.unshift(p.new); if (!ehTeste(p.new) && p.new.status !== 'cancelado' && p.new.canal !== 'pdv') alertNew(); renderOrders();   // pedido da loja de TESTE do iFood não toca alarme; pedido que já chega cancelado também não
     })
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: `store_slug=eq.${STORE_SLUG}` }, (p) => {
       const i = orders.findIndex((o) => o.id === p.new.id); if (i >= 0) orders[i] = p.new; renderOrders();
@@ -223,13 +226,13 @@ function renderApp() {
   app.innerHTML = '';
   const isOwner = profile.role === 'owner';
   const isAgencia = !!profile.agencia; // acesso "agência" (só Nathan) — independe de ser dono
-  const tabs = [['pedidos', 'Pedidos'], ['clientes', 'Clientes'], isOwner ? ['dashboard', 'Dashboard'] : null, isAgencia ? ['atribuicao', 'Atribuição'] : null, ['cardapio', 'Cardápio'], isOwner ? ['config', 'Configurações'] : null, isOwner ? ['acessos', 'Acessos'] : null, ['impressora', 'Impressora']].filter(Boolean);
+  const tabs = [['pedidos', 'Pedidos'], currentSettings().pdv ? ['pdv', 'PDV'] : null, ['clientes', 'Clientes'], isOwner ? ['dashboard', 'Dashboard'] : null, isAgencia ? ['atribuicao', 'Atribuição'] : null, ['cardapio', 'Cardápio'], isOwner ? ['config', 'Configurações'] : null, isOwner ? ['acessos', 'Acessos'] : null, ['impressora', 'Impressora']].filter(Boolean);
   const tabNav = el('div', { class: 'pn-tabs' }, tabs.map(([id, label]) => {
     const b = el('button', { class: id === tab ? 'active' : '', 'data-tab': id, text: label });
-    if (id === 'pedidos') { const n = orders.filter((o) => o.status === 'novo' && !ehTeste(o)).length; if (n) b.append(el('span', { class: 'badge', text: n })); }
-    b.addEventListener('click', () => { tab = id; renderApp(); });
+    b.addEventListener('click', () => { if (document.querySelector('.pdv.enviando')) return; tab = id; renderApp(); });   // no meio de um lançamento, termina antes de sair
     return b;
   }));
+  document.body.classList.toggle('com-pdv', tab === 'pdv');
   app.append(
     el('div', { class: 'pn-topbar' }, [
       el('img', { class: 'logo-img', src: '../assets/img/logo.png', alt: 'Açaí Mais Sabor', style: 'height:30px' }),
@@ -245,7 +248,9 @@ function renderApp() {
     dashboard: () => renderDashboard(document.getElementById('tabContent'), client, STORE_SLUG),
     atribuicao: () => renderAttribution(document.getElementById('tabContent'), client, STORE_SLUG),
     cardapio: renderCardapio, config: renderConfig, acessos: renderAcessos, impressora: renderImpressora,
+    pdv: () => renderPDV(document.getElementById('tabContent'), { client, slug: STORE_SLUG, aoLancar: pdvLancado, temImpressora, irAosPedidos: () => { tab = 'pedidos'; filter = 'ativos'; renderApp(); } }),
   }[tab])();
+  avisosDoTopo();
 }
 
 // Controle de status da loja (abrir/fechar/automático). Fica no topo da aba Pedidos,
@@ -258,7 +263,9 @@ function lojaStatusControl() {
   const box = el('div'); card.append(box);
   const setStatus = async (val) => {
     const hojeSP = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
-    const saved = { ...currentSettings(), statusManual: val, statusManualDia: val === 'auto' ? null : hojeSP };
+    // parte do que está salvo AGORA: a cópia deste computador pode ser velha e apagaria uma mudança feita em outro
+    const { data: agora } = await client.from('store_config').select('settings').eq('store_slug', STORE_SLUG).maybeSingle();
+    const saved = { ...(agora?.settings || currentSettings()), statusManual: val, statusManualDia: val === 'auto' ? null : hojeSP };
     const { error } = await client.from('store_config').upsert({ store_slug: STORE_SLUG, settings: saved, updated_at: new Date().toISOString() });
     if (error) { toast('Erro ao salvar status'); return; }
     cfg.settings = saved;
@@ -345,7 +352,19 @@ function renderReport(host) {
 }
 
 // ---------------------------------------------------------------- Pedidos
+// O número na aba Pedidos e, no PDV, a faixa com o que está esperando a equipe: valem em qualquer aba.
+function avisosDoTopo() {
+  const aba = document.querySelector('.pn-tabs button[data-tab=pedidos]'); if (!aba) return;
+  const andando = orders.filter((o) => !ehTeste(o) && !['entregue', 'cancelado'].includes(o.status)), quantos = (f) => andando.filter(f).length;
+  const novos = quantos((o) => o.status === 'novo'), semPapel = document.querySelector('.pdv-falhou') ? 0 : quantos(pdvSemPapel), pix = quantos((o) => pixAntes(o) && pixAntes(o).caiu === null);
+  aba.querySelector('.badge')?.remove(); if (novos) aba.append(el('span', { class: 'badge', text: novos }));
+  pdvAvisos([novos ? `🔔 ${novos === 1 ? '1 pedido novo' : novos + ' pedidos novos'} para aceitar` : '', semPapel ? `⚠ ${semPapel} sem papel` : '', pix ? `💸 ${pix} Pix para conferir` : '', quantos((o) => o.ifood_extra?.disputa?.situacao === 'aguardando') ? '⚠ reclamação no iFood, com prazo' : '', ifoodParado ? '⚠ o iFood parou de responder' : ''].filter(Boolean));
+}
+// lançado no PDV e ainda sem papel, passado o tempo de imprimir
+const pdvSemPapel = (o) => o.canal === 'pdv' && o.status === 'aceito' && !o.printed && Date.now() - new Date(o.created_at) > 15000;
+
 function renderOrders() {
+  avisosDoTopo();
   if (tab !== 'pedidos') return;
   const host = document.getElementById('tabContent'); if (!host) return;
   host.innerHTML = '';
@@ -361,12 +380,9 @@ function renderOrders() {
     b.addEventListener('click', () => { filter = id; renderOrders(); });
     return b;
   })));
-  // atualiza badge do tab
   const reais = orders.filter((o) => !ehTeste(o));
   const testes = orders.filter((o) => o.ifood_teste);
   const testesLia = orders.filter((o) => o.lia_teste);
-  const badge = document.querySelector('.pn-tabs button[data-tab=pedidos] .badge'); const n = reais.filter((o) => o.status === 'novo').length;
-  if (badge) badge.textContent = n || '';
   if (filter === 'relatorio') { renderReport(host); return; }
   let list = reais;
   if (filter === 'ifood_teste') { list = testes; host.append(painelTesteIfood(testes)); }
@@ -386,6 +402,8 @@ function orderCard(o) {
         ? el('span', { style: 'background:#ea1d2c;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: (o.ifood_teste ? '🧪 TESTE iFood' : 'iFood') + (o.ifood_display_id ? ' #' + o.ifood_display_id : '') })
         : o.canal === 'whatsapp'
           ? el('span', { style: 'background:#1fa855;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', text: o.lia_teste ? '🧪 TESTE WhatsApp (Íaça)' : 'WhatsApp (Íaça)' })
+          : o.canal === 'pdv'
+            ? el('span', { style: 'background:#4a1052;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', title: o.atribuicao?.lancado_por ? 'Lançado por ' + o.atribuicao.lancado_por : '', text: 'PDV · ' + ({ telefone: 'telefone', whatsapp: 'WhatsApp' }[o.atribuicao?.pdv_origem] || 'balcão') })
           : null,
       el('span', { class: 'otime', text: new Date(o.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }),
       el('span', { class: 'ostatus', style: `background:${STATUS_COLOR[o.status]}22;color:${STATUS_COLOR[o.status]}`, text: s.label }),
@@ -402,9 +420,12 @@ function orderCard(o) {
             text: o.delivery_type === 'retirada' ? '⚠ 1º pedido desse número' : '⚠ 1º pedido desse número, confirme antes de sair' })
         : null,
       o.address ? el('div', { class: 'oinfo', text: '📍 ' + o.address }) : null,
-      o.canal === 'whatsapp' && o.atribuicao?.observacao ? el('div', { class: 'oinfo', text: '📝 ' + o.atribuicao.observacao }) : null,
+      ['whatsapp', 'pdv'].includes(o.canal) && o.atribuicao?.observacao ? el('div', { class: 'oinfo', text: '📝 ' + o.atribuicao.observacao }) : null,
       // Pix pelo WhatsApp (Lia): pago antes pela chave; a equipe confere o comprovante antes de mandar.
       faixaPagamentoSeparado(o),
+      // lançado no PDV e ainda sem papel: aparece em todos os computadores até alguém imprimir
+      pdvSemPapel(o)
+        ? el('div', { style: 'background:#c62828;color:#fff;border-radius:10px;padding:10px 12px;font-weight:800;margin:6px 0;text-align:center', text: '⚠ NÃO IMPRIMIU. Toque em 🖨 aqui embaixo' }) : null,
       faixaPixAntes(o),
       o.canal === 'whatsapp' && o.payment_method === 'pix' && !pagamentoSeparado(o) && !pixAntes(o) && !['entregue', 'cancelado'].includes(o.status)
         ? el('div', { style: 'background:#c62828;color:#fff;border-radius:10px;padding:10px 12px;font-weight:800;font-size:1.05rem;margin:6px 0;text-align:center;line-height:1.25',
@@ -445,6 +466,19 @@ function totalCard(o) {
     v.confira.length ? el('div', { class: 'oinfo', style: 'background:#fdecea;color:#b4231c;border-radius:8px;padding:5px 8px;font-weight:700', text: '⚠ Confira o valor no cardápio: ' + v.confira.join(', ') }) : null,
   ];
 }
+
+// Lançado no PDV: já entra aceito. Mostra na lista na hora e imprime como no aceite.
+async function pdvLancado({ id }) {
+  let data = null;
+  for (let i = 0; i < 4 && !data; i++) { if (i) await new Promise((r) => setTimeout(r, 1200)); ({ data } = await client.from('orders').select('*').eq('id', id).maybeSingle()); }
+  if (!data) return pdvNaoImprimiu('O pedido foi lançado, mas não consegui ler para imprimir. Toque para tentar de novo', () => pdvLancado({ id }));
+  const i = orders.findIndex((o) => o.id === id); if (i >= 0) orders[i] = data; else orders.unshift(data);
+  renderOrders();
+  if (data.printed) return;
+  if (!(await doPrint(orders.find((o) => o.id === id)))) pdvNaoImprimiu(`O pedido #${String(data.daily_number).padStart(3, '0')} NÃO IMPRIMIU. Toque para tentar de novo`, () => pdvLancado({ id }));
+}
+// O papel da cozinha sai na hora em que lança, neste computador: sem impressora aqui, o PDV mostra tudo e não lança.
+const temImpressora = () => { const c = printer.config(); return c.method === 'serial' ? printer.connected() : !!c.printer; };
 
 async function advance(o) {
   const ns = nextStep(o); if (!ns) return;
@@ -560,9 +594,13 @@ function faixaPagamentoSeparado(o) {
 // O cliente mandou o Pix antes e o papel manda cobrar: a loja confere no banco e responde aqui. "Caiu" já imprime a via certa.
 function faixaPixAntes(o) {
   const p = pixAntes(o);
-  if (!p || ['entregue', 'cancelado'].includes(o.status)) return null;
+  if (['entregue', 'cancelado'].includes(o.status)) return null;
+  // lançado sem pagar (telefone, WhatsApp, entrega) e a pessoa pagou antes de sair: marca aqui, e a via certa imprime
+  if (!p) return o.canal === 'pdv' ? el('button', { class: 'btn btn-ghost mini', type: 'button', style: 'margin:6px 0', text: 'Ainda não pagou. Pagou antes? Toque aqui', onclick: () => responderPix(o, true) }) : null;
   const caixa = 'border-radius:10px;padding:10px 12px;font-weight:800;margin:6px 0;text-align:center;line-height:1.3;';
   const mudar = (txt, v) => el('button', { class: 'btn btn-ghost mini', type: 'button', style: 'margin-top:8px;background:#fff', text: txt, onclick: () => responderPix(o, v) });   // toque errado, ou caiu depois
+  if (o.canal === 'pdv' && p.caiu === true && !p.falta) return el('div', { style: caixa + 'background:#1e8e4e;color:#fff;font-size:1.05rem' }, [el('div', { text: '✅ JÁ PAGO: NÃO COBRAR' }), mudar('Foi engano, falta cobrar', false)]);
+  if (o.canal === 'pdv' && p.caiu === false) return el('div', { style: caixa + 'border:2px solid #c62828;color:#c62828' }, [el('div', { text: 'Ainda não pagou: cobrar' }), mudar('✅ Pagou, imprimir de novo', true)]);
   if (p.caiu === true) return el('div', { style: caixa + 'background:#1e8e4e;color:#fff;font-size:1.05rem' }, [el('div', { text: p.falta ? `✅ PIX DE ${money(p.valor)} CAIU: COBRAR SÓ ${money(p.falta)}` : '✅ JÁ PAGO NO PIX: NÃO COBRAR' }), mudar('Foi engano, não caiu', false)]);
   if (p.caiu === false) return el('div', { style: caixa + 'border:2px solid #c62828;color:#c62828' }, [el('div', { text: 'O Pix não caiu: cobrar normalmente' }), mudar('✅ Caiu depois, imprimir de novo', true)]);
   return el('div', { style: caixa + 'background:#c62828;color:#fff' }, [
@@ -586,9 +624,10 @@ async function gravarRespostaDoPix(o, caiu) {
   const { error } = await client.from('orders').update({ atribuicao }).eq('id', o.id);
   if (error) return toast('Não consegui salvar. Tente de novo.');
   o.atribuicao = atribuicao; renderOrders();
-  if (!caiu) return toast(tinhaCaido ? 'Avise o entregador: é para cobrar' : 'Certo: o entregador cobra normalmente');
-  try { await printer.printEntrega(valorLoja(o), store); toast('Impressa: troque a via que está na sacola'); }
-  catch (e) { toast('Marcado como pago. Não consegui imprimir: avise o entregador para não cobrar'); }
+  if (!caiu && !tinhaCaido) return toast('Certo: o entregador cobra normalmente');
+  // a via que está na sacola ficou errada nos dois casos: pagou, ou foi engano e falta cobrar
+  try { await printer.printEntrega(valorLoja(o), store); toast(caiu ? 'Impressa: troque a via que está na sacola' : 'Impressa: é para COBRAR. Troque a via que está na sacola'); }
+  catch (e) { toast(caiu ? 'Marcado como pago. Não consegui imprimir: avise o entregador para não cobrar' : 'Marcado. Não consegui imprimir: avise o entregador que é para COBRAR'); }
 }
 
 function ifoodInfo(o) {
@@ -634,11 +673,13 @@ async function doPrint(o) {
     await client.from('orders').update({ printed: true }).eq('id', o.id);
     o.printed = true; renderOrders();
     toast('Enviado pra impressora');
+    return true;
   } catch (e) {
     console.error(e);
     const m = String(e.message || '');
     if (/impressora|qz|conectad|escolha|carregar/i.test(m)) toast('Configure a impressora na aba Impressora');
     else toast('Falha ao imprimir: ' + m);
+    return false;
   } finally { imprimindo = false; }
 }
 
@@ -657,7 +698,7 @@ function alertNew() {
       o.start(audioCtx.currentTime + delay); o.stop(audioCtx.currentTime + delay + 0.2);
     });
   } catch {}
-  if (Notification?.permission === 'granted') new Notification('Novo pedido!', { body: 'Chegou um pedido novo no painel.' });
+  if (window.Notification?.permission === 'granted') new Notification('Novo pedido!', { body: 'Chegou um pedido novo no painel.' });
   toast('🔔 Novo pedido!');
 }
 
@@ -1255,20 +1296,34 @@ function renderConfig() {
     msgCard.append(el('div', { style: 'padding:8px 0' }, [el('label', { style: 'display:block;font-weight:700;font-size:.9rem;margin-bottom:5px', text: dias[i] + (new Date().getDay() === i ? ' (hoje)' : '') }), ta]));
   });
 
+  // PDV: a aba onde a equipe lança o que fechou à mão. Aparece para o dono e para a operação.
+  // salva ao tocar, em cima do que está salvo AGORA: a cópia deste computador pode ser velha
+  const pdvOn = el('input', { type: 'checkbox' }); pdvOn.checked = !!s.pdv;
+  pdvOn.addEventListener('change', async () => {
+    const { data: agora } = await client.from('store_config').select('settings').eq('store_slug', STORE_SLUG).maybeSingle();
+    const saved = { ...(agora?.settings || currentSettings()), pdv: pdvOn.checked };
+    const { error } = await client.from('store_config').upsert({ store_slug: STORE_SLUG, settings: saved, updated_at: new Date().toISOString() });
+    if (error) { pdvOn.checked = !pdvOn.checked; return toast('Erro ao salvar'); }
+    cfg.settings = saved; toast(saved.pdv ? 'Aba PDV ligada' : 'Aba PDV desligada'); renderApp();
+  });
+  const pdvCard = el('div', { class: 'panel-card' }, [el('h3', { text: 'PDV' }), el('p', { class: 'hint', text: 'Mostra a aba PDV, para a equipe lançar o pedido que fechou no balcão, no telefone ou no WhatsApp. Entra na mesma numeração, já aceito, imprime e conta no relatório. Só lança no computador da impressora. Salva ao tocar. Nos computadores que já estão com o painel aberto, aperte F5.' }), el('div', { class: 'frow' }, [el('label', { text: 'Mostrar a aba PDV' }), el('label', { class: 'switch' }, [pdvOn, el('span')])])]);
+
   const save = el('button', { class: 'btn btn-primary', style: 'margin:6px 0 30px', text: 'Salvar configurações', onclick: async (e) => {
     const semData = s.horariosEspeciais.some((x) => !x.data), repetida = new Set(s.horariosEspeciais.map((x) => x.data)).size !== s.horariosEspeciais.length;
     if (semData || repetida) return toast(semData ? 'Escolha a data do horário especial' : 'Tem data repetida nos horários especiais');
     if (s.horariosEspeciais.some((x) => !x.fechado && (!x.abre || !x.fecha))) return toast('Falta a hora de abrir ou de fechar no horário especial');
     e.target.disabled = true;
     // Preserva o status manual (controlado na aba Pedidos) pra este Salvar não sobrescrever.
-    const fresh = currentSettings();
-    const settings = { ...s, statusManual: fresh.statusManual, statusManualDia: fresh.statusManualDia };
+    // E a cópia deste computador pode ser velha: o status e a aba PDV valem como estão no banco agora.
+    const { data: agora } = await client.from('store_config').select('settings').eq('store_slug', STORE_SLUG).maybeSingle();
+    const fresh = agora?.settings || currentSettings();
+    const settings = { ...s, statusManual: fresh.statusManual, statusManualDia: fresh.statusManualDia, pdv: fresh.pdv };
     const { error } = await client.from('store_config').upsert({ store_slug: STORE_SLUG, settings, updated_at: new Date().toISOString() });
     if (error) { toast('Erro ao salvar'); e.target.disabled = false; return; }
     cfg.settings = settings; toast('Configurações salvas. Já valem pro cliente.'); e.target.disabled = false;
   } });
 
-  host.append(ops, bairroCard, pays, hours, espCard, msgCard, save, capiCard(), capiLogCard());
+  host.append(pdvCard, ops, bairroCard, pays, hours, espCard, msgCard, save, capiCard(), capiLogCard());
 }
 
 // ---- Meta CAPI: pixel + token (mascarado) + versão + test code COM VALIDADE ----

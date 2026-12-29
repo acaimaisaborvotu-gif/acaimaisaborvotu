@@ -22,15 +22,14 @@ export const el = (tag, props = {}, children = []) => {
 export const escapeHtml = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 
-let toastTimer;
+// Cada aviso tem o seu relógio: com um só para todos, um aviso novo cancelava o do anterior, que ficava preso na tela até recarregar.
 export function toast(msg) {
   let wrap = document.querySelector('.toast-wrap');
   if (!wrap) { wrap = el('div', { class: 'toast-wrap' }); document.body.append(wrap); }
   const t = el('div', { class: 'toast', text: msg });
   wrap.append(t);
   requestAnimationFrame(() => t.classList.add('show'));
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 250); }, 2200);
+  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 250); }, 2200);
 }
 
 // Foto do Supabase Storage -> versão redimensionada pela CDN (bem mais leve).
