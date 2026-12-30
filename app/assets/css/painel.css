@@ -159,6 +159,26 @@ body.com-pdv .toast-wrap { bottom: auto; top: 116px; }
 body.com-pdv .sheet-produto .opt { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; text-align: left; }
 body.com-pdv .sheet-produto .opt .oname { line-height: 1.2; } body.com-pdv .sheet-produto .opt .oprice { grid-column: 1; font-size: .8rem; }
 body.com-pdv .sheet-produto .opt :is(.stepper, .mark, .out-tag) { grid-column: 2; grid-row: 1 / span 2; }
+/* No computador do caixa a janela de montar é tela cheia, em colunas: cabe tudo sem rolar (vídeo do Dijalma, 29/12/2026: no notebook dele rolar é lento). Sem o
+   fundo desfocado e sem animação, que é o que pesava. O número e o menos só aparecem no que foi escolhido; tocar na linha põe mais um. */
+@media (min-width: 1000px) {
+  body.com-pdv .overlay { padding: 0; backdrop-filter: none; -webkit-backdrop-filter: none; transition: none; }
+  body.com-pdv .sheet-produto { width: 100%; max-width: none; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; transition: none; }
+  body.com-pdv .sheet-produto .sheet-body { padding: 7px 16px 0; column-width: 225px; column-gap: 16px; }
+  body.com-pdv .sheet-produto :is(.sheet-title, .sheet-desc) { column-span: all; margin: 0 46px 4px 0; } body.com-pdv .sheet-produto .sheet-title { font-size: 1.1rem; } body.com-pdv .sheet-produto .sheet-desc { font-size: .84rem; }
+  body.com-pdv .sheet-produto .opt-group { display: block; break-inside: avoid; margin: 0; padding-bottom: clamp(5px, 1.2vh, 12px); }
+  body.com-pdv .sheet-produto .opt-group:has(> .opt-head:only-child) { display: none; }
+  body.com-pdv .sheet-produto .opt-head { margin: 0 0 3px; } body.com-pdv .sheet-produto .opt-head .t { font-size: .84rem; color: var(--roxo-700); } body.com-pdv .sheet-produto .opt-head :is(small, .opt-req, .opt-opt) { display: none; }
+  body.com-pdv .sheet-produto .opt { display: flex; align-items: center; gap: 6px; width: 100%; min-height: clamp(22px, 3.75vh, 31px); padding: 0 8px; margin: 0 0 clamp(2px, .45vh, 4px); border-width: 1.5px; border-radius: 9px; transition: none; box-shadow: none; }
+  body.com-pdv .sheet-produto .opt .oname { flex: 1; min-width: 0; font-size: .84rem; line-height: 1.1; } body.com-pdv .sheet-produto .opt .oprice { font-size: .74rem; }
+  body.com-pdv .sheet-produto .opt .oprice.free { display: none; }
+  body.com-pdv .sheet-produto .opt .mark { width: 18px; height: 18px; font-size: .7rem; } body.com-pdv .sheet-produto .opt .out-tag { padding: 1px 6px; font-size: .58rem; }
+  body.com-pdv .sheet-produto .opt .stepper { gap: 4px; padding: 0; } body.com-pdv .sheet-produto .opt .stepper button { width: 21px; height: 20px; font-size: .95rem; line-height: 1; } body.com-pdv .sheet-produto .opt .stepper .n { min-width: 14px; font-size: .84rem; }
+  body.com-pdv .sheet-produto .opt:not(.sel) .stepper { display: none; }
+  body.com-pdv .sheet-produto .seg-recip { margin: 0 0 4px; gap: 6px; max-width: none; } body.com-pdv .sheet-produto .seg-recip .btn { padding: 5px !important; font-size: .84rem; } body.com-pdv .sheet-produto .seg-recip + div { display: block; margin: 0; }
+  body.com-pdv .sheet-produto textarea.obs { min-height: 0; height: 44px; font-size: .84rem; padding: 6px 9px; }
+  body.com-pdv .sheet-produto .sheet-foot { padding: 7px 16px; } body.com-pdv .sheet-produto .sheet-foot .btn { padding: 9px; }
+}
 
 .pdv-avisos, .pdv-falhou { display: block; width: 100%; padding: 12px 16px; font-weight: 800; font-size: .98rem; text-align: center; color: #fff; background: var(--magenta); }
 .pdv-avisos[hidden] { display: none; } .pdv-falhou { background: #c62828; }
@@ -166,6 +186,14 @@ body.com-pdv .sheet-produto .opt :is(.stepper, .mark, .out-tag) { grid-column: 2
 .pdv-aberto { background: rgba(232, 150, 0, .14); color: #8a5600; border-radius: 10px; padding: 8px 10px; font-weight: 700; font-size: .84rem; margin-bottom: 8px; }
 .pdv-conhecido { color: var(--ok); font-weight: 700; font-size: .8rem; margin: -2px 0 8px; }
 .pdv-troco { color: var(--ink); font-weight: 900; font-size: 1.05rem; }
+.pdv-tempo { display: flex; align-items: center; gap: 8px; font-size: .86rem; margin-bottom: 6px; } .pdv-tempo span { flex: 1; color: var(--ink-soft); } .pdv-tempo b { min-width: 58px; text-align: center; } .pdv-tempo button { width: 30px; height: 28px; border: 1.5px solid var(--line); background: #fff; border-radius: 9px; font-weight: 800; font-size: 1rem; line-height: 1; }
+.pdv-refaz { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: -2px; } .pdv-refaz > button { border: 1.5px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 11px; font-size: .78rem; font-weight: 700; color: var(--roxo-700); }
+.pdv-onde { display: inline-flex; border: 1.5px solid var(--line); border-radius: 999px; overflow: hidden; background: #fff; }
+.pdv-onde button { border: 0; background: none; padding: 5px 13px; font-size: .8rem; font-weight: 800; color: var(--ink-soft); } .pdv-onde button.active { background: var(--magenta); color: #fff; }
+.pdv-cada { margin: -1px 0 8px; font-size: .8rem; font-weight: 700; color: var(--magenta); }
+.pdv-junto { background: rgba(43, 174, 102, .12); border: 1.5px solid var(--ok); border-radius: 12px; padding: 10px 12px; margin: -2px 0 10px; font-size: .84rem; }
+.pdv-junto b { display: block; color: var(--ok); font-size: .92rem; } .pdv-junto span { display: block; margin: 2px 0 6px; } .pdv-junto button { background: none; border: 0; padding: 4px 0; text-decoration: underline; color: var(--ink); font-size: .8rem; }
+.pdv-mais { background: rgba(43, 174, 102, .08); border-color: var(--ok); } .pdv-mais b { color: #1b7d47; }
 .pdv-usar { display: block; width: 100%; text-align: left; border: 1.5px dashed var(--magenta); border-radius: 12px; background: #fff; padding: 9px 12px; margin: -2px 0 10px; }
 .pdv-usar b { display: block; color: var(--magenta); font-size: .84rem; } .pdv-usar span { font-size: .84rem; color: var(--ink); }
 .pdv-ir, .pdv-ir[hidden] { display: none; }

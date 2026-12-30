@@ -140,6 +140,7 @@ function sizePicker(recipientes, state, recompute, soMl) {
       });
       seg.append(b);
     });
+    if (state.recipienteId) [...seg.children].forEach((c, i) => { if (recipientes[i].id === state.recipienteId) c.className = 'btn btn-primary'; });   // editar no PDV: já vem escolhido
   }
   renderSizes();
   wrap.append(single ? el('div') : seg, sizesBox);
@@ -199,6 +200,7 @@ function acompGroup(group, state) {
     const sync = () => { const q = state.acomp.get(it.id) || 0; nEl.textContent = q; minus.disabled = q === 0; row.classList.toggle('sel', q > 0); };
     minus.addEventListener('click', () => { const q = Math.max(0, (state.acomp.get(it.id) || 0) - 1); q ? state.acomp.set(it.id, q) : state.acomp.delete(it.id); sync(); state._recompute(); });
     plus.addEventListener('click', () => { state.acomp.set(it.id, (state.acomp.get(it.id) || 0) + 1); sync(); state._recompute(); });
+    if (state.acomp.get(it.id)) sync();
     box.append(row);
   });
   return box;
@@ -218,6 +220,7 @@ function bolasGroup(group, state) {
     const sync = () => { const q = state.bolas.get(it.id) || 0; nEl.textContent = q; minus.disabled = q === 0; row.classList.toggle('sel', q > 0); };
     minus.addEventListener('click', () => { const q = Math.max(0, (state.bolas.get(it.id) || 0) - 1); q ? state.bolas.set(it.id, q) : state.bolas.delete(it.id); sync(); state._recompute(); });
     plus.addEventListener('click', () => { state.bolas.set(it.id, (state.bolas.get(it.id) || 0) + 1); sync(); state._recompute(); });
+    if (state.bolas.get(it.id)) sync();
     box.append(row);
   });
   return box;
@@ -230,12 +233,19 @@ const totalBolas = (state) => [...state.bolas.values()].reduce((a, b) => a + b, 
 //   {preco, ml}       -> promoção de produto montável, TRAVADA num tamanho (ex: combinado
 //                        a R$17,90 só no 300ml). O preço já cobre base + tamanho; extras
 //                        (acompanhamentos, sabor a mais) somam por cima.
-export function openProduct(item, onAdd, priceOverride) {
+// inicio (opcional, só o PDV usa): as escolhas de um item já montado, para editar ou duplicar. onAdd devolve essas escolhas no segundo argumento.
+export function openProduct(item, onAdd, priceOverride, inicio) {
   M = menu();
   const promo = priceOverride && typeof priceOverride === 'object' ? priceOverride : null;
   const promoMl = promo ? Number(promo.ml) || null : null;
   const { body, foot, destroy } = overlayShell(item);
   const state = { recipienteId: null, tamanhoId: null, bases: new Set(), acomp: new Map(), sabores: new Set(), bolas: new Map(), tipo: null, obs: '', qtd: 1 };
+  if (inicio) {   // só entra o que ainda existe no cardápio: um tamanho que saiu deixaria o copo de graça
+    const recs = { monte: item.recipientes || M.RECIPIENTES, combo: comboRecips(), frape: [{ id: 'frape', tamanhos: M.FRAPE.tamanhos }], milkshake: [{ id: 'milk', tamanhos: M.MILKSHAKE.tamanhos }] }[item.tipo] || [];
+    const r = recs.find((x) => x.id === inicio.recipienteId), t = r?.tamanhos.find((x) => x.id === inicio.tamanhoId);
+    Object.assign(state, { recipienteId: r?.id ?? null, tamanhoId: t?.id ?? null, tipo: (item.raw?.tipos || []).includes(inicio.tipo) ? inicio.tipo : null, obs: inicio.obs || '', qtd: inicio.qtd || 1,
+    bases: new Set((inicio.bases || []).filter((id) => M.BASES.some((b) => b.id === id))), sabores: new Set((inicio.sabores || []).filter((id) => M.MILKSHAKE.sabores.some((s) => s.id === id))), acomp: new Map((inicio.acomp || []).filter(([id]) => acompName(id))), bolas: new Map((inicio.bolas || []).filter(([id]) => acompName(id))) });
+  }
   const temAcomp = item.tipo === 'simples' && item.raw && item.raw.acomp;
   const tipos = (item.tipo === 'simples' && item.raw && Array.isArray(item.raw.tipos)) ? item.raw.tipos.filter(Boolean) : [];
   const temTipos = tipos.length > 0;
@@ -269,8 +279,8 @@ export function openProduct(item, onAdd, priceOverride) {
     const msSub = ((M.textos || {}).msSaboresDesc || '1º incluso. Cada sabor a mais: + {valor}').replace('{valor}', money(M.MILKSHAKE.precoSaborExtra ?? 5));
     gs.append(groupHead('Sabores', msSub, 'req+'));
     M.MILKSHAKE.sabores.forEach((s) => {
-      const mark = el('span', { class: 'mark sq', html: '' });
-      const row = el('div', { class: 'opt' }, [el('span', { class: 'oname', text: s.nome }), mark]);
+      const mark = el('span', { class: 'mark sq', html: state.sabores.has(s.id) ? '&#10003;' : '' });
+      const row = el('div', { class: 'opt' + (state.sabores.has(s.id) ? ' sel' : '') }, [el('span', { class: 'oname', text: s.nome }), mark]);
       row.addEventListener('click', () => {
         state.sabores.has(s.id) ? state.sabores.delete(s.id) : state.sabores.add(s.id);
         const on = state.sabores.has(s.id); row.classList.toggle('sel', on); mark.innerHTML = on ? '&#10003;' : '';
@@ -303,8 +313,8 @@ export function openProduct(item, onAdd, priceOverride) {
     const gt = el('div', { class: 'opt-group' });
     gt.append(groupHead('Sabor', 'Escolha o sabor', 'req'));
     tipos.forEach((nome) => {
-      const mark = el('span', { class: 'mark', html: '' });
-      const row = el('div', { class: 'opt' }, [el('span', { class: 'oname', text: nome }), mark]);
+      const mark = el('span', { class: 'mark', html: state.tipo === nome ? '&#10003;' : '' });
+      const row = el('div', { class: 'opt' + (state.tipo === nome ? ' sel' : '') }, [el('span', { class: 'oname', text: nome }), mark]);
       row.addEventListener('click', () => {
         state.tipo = nome;
         [...gt.querySelectorAll('.opt')].forEach((o) => o.classList.remove('sel'));
@@ -320,11 +330,12 @@ export function openProduct(item, onAdd, priceOverride) {
   const gobs = el('div', { class: 'opt-group' });
   gobs.append(groupHead('Observação', (M.textos || {}).obsExemplo || 'Ex: sem granola', 'opt'));
   const ta = el('textarea', { class: 'obs', placeholder: (M.textos || {}).obsPlaceholder || 'Alguma observação?', maxlength: '200' });
+  if (state.obs) ta.value = state.obs;
   ta.addEventListener('input', () => { state.obs = ta.value.trim(); });
   gobs.append(ta); body.append(gobs);
 
-  const qn = el('span', { class: 'n', text: '1' });
-  const qminus = el('button', { type: 'button', html: '&minus;', disabled: true });
+  const qn = el('span', { class: 'n', text: String(state.qtd) });
+  const qminus = el('button', { type: 'button', html: '&minus;', disabled: state.qtd === 1 });
   const qplus = el('button', { type: 'button', html: '+' });
   const addBtn = el('button', { class: 'btn btn-primary btn-block', type: 'button' });
   qminus.addEventListener('click', () => { state.qtd = Math.max(1, state.qtd - 1); qn.textContent = state.qtd; qminus.disabled = state.qtd === 1; recompute(); });
@@ -383,13 +394,13 @@ export function openProduct(item, onAdd, priceOverride) {
   function recompute() {
     const unit = precoUnit(); const ok = valido();
     addBtn.disabled = !ok;
-    addBtn.innerHTML = ok ? `Adicionar &bull; ${money(unit * state.qtd)}` : faltando();
+    addBtn.innerHTML = ok ? `${inicio?.botao || 'Adicionar'} &bull; ${money(unit * state.qtd)}` : faltando();
   }
   recompute();
 
   addBtn.addEventListener('click', () => {
     if (!valido()) return;
-    onAdd(buildLine(item, state, precoUnit(), temAcomp));
+    onAdd(buildLine(item, state, precoUnit(), temAcomp), { recipienteId: state.recipienteId, tamanhoId: state.tamanhoId, bases: [...state.bases], acomp: [...state.acomp], sabores: [...state.sabores], bolas: [...state.bolas], tipo: state.tipo, obs: state.obs });
     destroy();
   });
 }

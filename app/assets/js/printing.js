@@ -42,19 +42,32 @@ const daCasa = (order) => order?.canal === 'whatsapp' || order?.canal === 'pdv';
 // Pedido da Lia para tomar NA LOJA: na comanda é retirada, com a anotação (NF CRM, NOTA_NA_LOJA). A loja serve aberto, sem tampa.
 export const tomarNaLoja = (order) => daCasa(order) && /tomar na loja/i.test(String(order.atribuicao?.observacao || ''));
 const semNotaDaLoja = (s) => String(s || '').replace(/tomar na loja(?:\s*,\s*deixar aberto)?\s*\.?\s*/i, '').replace(/^[\s,.]+/, '').trim();
-const avisoNaLoja = (t, order) => {
-  if (!tomarNaLoja(order)) return;
-  t.size(0x11).bold(true).line('TOMAR NA LOJA');
-  if (/deixar aberto/i.test(order.atribuicao.observacao)) t.line('DEIXAR ABERTO');
+// Acréscimo lançado no PDV: vai na mesma sacola e na mesma viagem do pedido que já está na loja, sem outra taxa (casos #13 e #44, 29/12/2026).
+const JUNTO = /JUNTO COM O #(\d+)\.?\s*/;
+const juntoCom = (order) => (order?.canal === 'pdv' ? (String(order.atribuicao?.observacao || '').match(JUNTO) || [])[1] : null);
+const obsDaCasa = (order) => { const o = String(order.atribuicao?.observacao || ''); return semNotaDaLoja(order.canal === 'pdv' ? o.replace(JUNTO, '') : o); };
+const avisoJunto = (t, order) => { if (juntoCom(order)) t.size(0x11).bold(true).line('JUNTO COM O ' + juntoCom(order)).size(BODY).bold(false); };
+// Onde o cliente toma. No PDV cada item pode ter o seu: um copo na loja e outro para viagem, no mesmo pedido (Tauany, 29/12/2026, #133). "Viagem" é de quem está
+// no balcão esperando; "Retirada" continua sendo de quem vem buscar (site, Íaça, iFood, telefone), para a cozinha não confundir um com o outro.
+const misturado = (order) => order?.canal === 'pdv' && order.delivery_type === 'retirada' && new Set((order.items || []).map((i) => i.onde).filter(Boolean)).size > 1;
+const paraLevar = (order) => (order.canal === 'pdv' && order.atribuicao?.pdv_origem === 'balcao' ? 'Viagem' : 'Retirada');
+const lugar = (order, item) => ((misturado(order) && item?.onde ? item.onde === 'loja' : tomarNaLoja(order)) ? 'Loja' : order.delivery_type === 'retirada' ? paraLevar(order) : 'Entrega');
+/** Como o card do painel chama: "Tomar na loja", "Viagem", "Loja e viagem", "Retirada" ou "Entrega". Com o item, só quando o pedido é misturado. */
+export const ondeEh = (order, item) => (item ? misturado(order) ? lugar(order, item) : '' : misturado(order) ? 'Loja e ' + paraLevar(order).toLowerCase() : lugar(order) === 'Loja' ? 'Tomar na loja' : lugar(order));
+const avisoDoLugar = (t, order, item) => {
+  const l = !item && misturado(order) ? ondeEh(order) : lugar(order, item);
+  if (l === 'Retirada' || l === 'Entrega') return;
+  t.size(0x11).bold(true).line(l === 'Loja' ? 'TOMAR NA LOJA' : l.toUpperCase());
+  if (l === 'Loja' && /deixar aberto/i.test(String(order.atribuicao?.observacao || ''))) t.line('DEIXAR ABERTO');
   t.size(BODY).bold(false);
 };
-const pedidoLabel = (order) => 'Pedido ' + (tomarNaLoja(order) ? 'Loja' : order.delivery_type === 'retirada' ? 'Retirada' : 'Entrega') + ' ' + padNum(order.daily_number);
+const pedidoLabel = (order, item) => 'Pedido ' + (!item && misturado(order) ? '' : lugar(order, item) + ' ') + padNum(order.daily_number);
 
 // O telefone que vem do WhatsApp chega cru ("5517996410108"): sai igual ao do site, "(17) 99641-0108".
 export const foneLegivel = (f) => { const m = String(f || '').match(/^55(\d{2})(\d{4,5})(\d{4})$/); return m ? '(' + m[1] + ') ' + m[2] + '-' + m[3] : String(f ?? ''); };
 
-// Pedido do iFood: linha de destaque com o número que o cliente vê no app do iFood.
-const ifoodLinha = (order) => (order.canal === 'ifood' ? '*** PEDIDO IFOOD' + (order.ifood_display_id ? ' #' + order.ifood_display_id : '') + ' ***' : null);
+// De onde veio, em destaque: o do iFood, com o número que o cliente vê no app dele, e o que a equipe lançou no PDV (Nathan, 29/12/2026).
+const origemLinha = (order) => (order.canal === 'ifood' ? '*** PEDIDO IFOOD' + (order.ifood_display_id ? ' #' + order.ifood_display_id : '') + ' ***' : order.canal === 'pdv' ? '*** PEDIDO PDV ***' : null);
 
 // "Mousses: 1x Leite Ninho" vira "1x Mousse Leite Ninho" (pedido do dono, 03/12/2026): na cozinha
 // a pessoa lê só a linha e confundia mousse de morango com a fruta. Vale para mousse, sorvete e cobertura.
@@ -92,6 +105,12 @@ function bebidaLinha(b) {
   return { qtd: total, txt };
 }
 const ehBebida = (it) => it && it.catId === 'bebidas';
+// Bebida, bala, chiclete: a cozinha não faz nada (o avulso do PDV diz se precisa dela).
+const semPreparo = (it) => ehBebida(it) || it?.semPreparo === true;
+// Lançado no PDV para levar ou tomar na loja: o papel fica com o cliente (Dijalma, 29/12/2026).
+const viaDoCliente = (order) => order?.canal === 'pdv' && order.delivery_type === 'retirada';
+const FORMA = { pix: 'Pix', cartao: 'Cartao', dinheiro: 'Dinheiro' }, forma = (order) => FORMA[order.payment_method] || order.payment_method;
+const jaPagou = (order) => 'JA PAGO' + (order.atribuicao?.pago?.conferido_em ? '' : ' (' + forma(order) + ')');   // pagou depois de lançar: a forma pode ser outra
 
 // Observação de cada item do pedido da Lia: a porta grava como bloco de texto "Obs: ...".
 const obsDoItem = (it) => (it.blocos || []).filter((b) => b && b.t !== 'sec' && /^obs:/i.test(String(b.txt || ''))).map((b) => String(b.txt).replace(/^obs:\s*/i, ''));
@@ -156,9 +175,9 @@ const linhaPessoa = (nome, forma, valor) => {
 // existe (cada item tem a sua), mas a Lia pode anotar aqui o preparo ("metade iogurte, creme de pistache extra").
 export function obsParaCozinha(order) {
   if (!daCasa(order)) return '';
-  if (order.canal === 'pdv') return semNotaDaLoja(order.atribuicao?.observacao);   // recado escrito à mão pela equipe: a cozinha lê inteiro
-  return semNotaDaLoja(order.atribuicao?.observacao)
-    .replace(/pagamento\s+separado\s*:?\s*(?:[^(),.]+\([^()]+\)\s*,?\s*)*\.?/i, '')
+  if (order.canal === 'pdv') return obsDaCasa(order);   // recado escrito à mão pela equipe: a cozinha lê inteiro
+  return obsDaCasa(order)
+    .replace(/pagamento\s+separado\s*:?\s*(?:[^(),.]+\([^()]+\)\s*,?\s*)*\.?/i, '').replace(/pagamento em 2 formas:[^.]*\.?/i, '')   // a divisão é do entregador (duas-formas.ts, no NF CRM)
     .replace(/(?:^|\.\s*)(?:pix na (?:maquininha|entrega)|levar (?:a )?maquininha|troco para [^.]+)\.?(?=\s|$)/gi, '.')
     .replace(/^[\s.]+/, '').replace(/\s+/g, ' ').trim();
 }
@@ -171,17 +190,18 @@ export function deliveryTicket(order, store, rotulo) {
   const totalItens = (order.items || []).reduce((n, it) => n + (ehBebida(it) ? bebidaLinha(it).qtd : (it.qtd || 1)), 0);
   const retirada = order.delivery_type === 'retirada';
   t.align(1).bold(true).size(0x11).line(noAccent(store?.nome || 'ACAI MAIS SABOR'));
-  t.size(0).line(rotulo || (tomarNaLoja(order) ? 'VIA DO CAIXA' : retirada ? 'VIA DA RETIRADA' : 'VIA DO ENTREGADOR')).bold(false);
+  t.size(0).line(rotulo || (viaDoCliente(order) ? 'VIA DO CLIENTE' : tomarNaLoja(order) ? 'VIA DO CAIXA' : retirada ? 'VIA DA RETIRADA' : 'VIA DO ENTREGADOR')).bold(false);
   t.size(0x11).bold(true).line(pedidoLabel(order)).size(BODY).bold(false);
-  if (ifoodLinha(order)) t.bold(true).line(ifoodLinha(order)).bold(false);
-  avisoNaLoja(t, order);
+  if (origemLinha(order)) t.bold(true).line(origemLinha(order)).bold(false);
+  avisoJunto(t, order);
+  avisoDoLugar(t, order);
   t.align(0).rule();
-  t.line('Cliente: ' + order.customer_name);
+  if (!(viaDoCliente(order) && /^balc[aã]o$/i.test(String(order.customer_name || '')))) t.line('Cliente: ' + order.customer_name);
   if (order.customer_phone) t.line('Tel: ' + foneLegivel(order.customer_phone));
   if (!retirada && order.address) { t.bold(true); wrap('End: ' + order.address).forEach((l) => t.line(l)); t.bold(false); } // endereço em negrito p/ o entregador ler fácil
   else if (retirada && order.address) wrap(order.address).forEach((l) => t.line(l)); // na retirada o address carrega a observação do cliente
   // Observação geral do pedido da Lia (ex.: PAGAMENTO SEPARADO). Antes só aparecia no card do painel (21/12/2026).
-  const antes = pixAntes(order), obsBruta = daCasa(order) ? semNotaDaLoja(order.atribuicao?.observacao) : '';
+  const antes = pixAntes(order), obsBruta = daCasa(order) ? obsDaCasa(order) : '';
   // tudo pago: a nota de como cobrar não sai, para o papel não dizer duas coisas
   const obsPedido = antes?.caiu === true && !antes.falta ? obsBruta.replace(/(?:pix na (?:maquininha|entrega)|paga no balc[aã]o|troco para combinar na hora)\s*\.?\s*/gi, '').trim() : obsBruta;
   const separado = /pagamento\s+separado/i.test(obsPedido);
@@ -192,13 +212,15 @@ export function deliveryTicket(order, store, rotulo) {
   // Itens com valor unitario (pra cobrar por copo / dividir a conta). 1 linha por item.
   t.bold(true).line('Itens na sacola: ' + totalItens).bold(false);
   const donoDoItem = (it) => { if (separado) obsDoItem(it).forEach((o) => wrap('> ' + noAccent(o)).forEach((l) => t.line('   ' + l))); };   // de quem é o copo
-  (order.items || []).forEach((it) => {
+  const linhaDoItem = (it) => {
     if (ehBebida(it) && bebidaLinha(it).txt) { const bl = bebidaLinha(it); t.line(lr(bl.qtd + 'x ' + noAccent(it.nome), money(it.precoUnit * (it.qtd || 1)))); donoDoItem(it); return; }
     const q = it.qtd || 1;
     const right = money(it.precoUnit) + (q > 1 ? ' c/u' : '');
     t.line(lr(q + 'x ' + noAccent(it.nome), right));
     donoDoItem(it);
-  });
+  };
+  if (misturado(order)) ['loja', 'viagem'].forEach((k) => { t.bold(true).line((k === 'loja' ? 'TOMAR NA LOJA' : paraLevar(order).toUpperCase()) + ':').bold(false); order.items.filter((it) => (it.onde === 'loja') === (k === 'loja')).forEach(linhaDoItem); });
+  else (order.items || []).forEach(linhaDoItem);
   // Aviso de bebida (que não vai pra produção): o entregador/atendente vê o que pegar.
   const bebidas = (order.items || []).filter((it) => it.catId === 'bebidas');
   if (bebidas.length) {
@@ -232,6 +254,8 @@ export function deliveryTicket(order, store, rotulo) {
       t.bold(false).line('Confira o comprovante na conversa');
       t.line('Caiu? Nao cobrar de novo.').feed(1);
     } else t.line('Pagamento: cada um paga o seu');
+  } else if (viaDoCliente(order) && antes?.caiu === true && !antes.falta) {
+    t.bold(true).line(jaPagou(order)).bold(false);   // quem lê é o cliente: sem "NAO COBRAR"
   } else if (antes && antes.caiu === true) {
     t.size(0x11).bold(true);
     (antes.falta ? ['PAGO EM PARTE', 'COBRAR ' + money(antes.falta)] : [order.canal === 'pdv' ? 'JA PAGO' : 'JA PAGO NO PIX', 'NAO COBRAR']).forEach((l) => t.line(l));
@@ -253,8 +277,8 @@ export function deliveryTicket(order, store, rotulo) {
     const troco = parseFloat(String(order.change_for).replace(',', '.')) - aCobrar;
     t.line('Troco para: R$ ' + order.change_for + (isFinite(troco) ? '  (troco ' + money(troco) + ')' : ''));
   }
-  t.line('Subtotal: ' + money(order.subtotal));
-  if (!retirada) t.line('Taxa de entrega: ' + money(order.delivery_fee));
+  if (!viaDoCliente(order) || Number(order.discount) > 0) t.line('Subtotal: ' + money(order.subtotal));
+  if (!retirada) t.line(juntoCom(order) && !Number(order.delivery_fee) ? 'Entrega: ja cobrada no ' + juntoCom(order) : 'Taxa de entrega: ' + money(order.delivery_fee));
   if (Number(order.discount) > 0) t.line('Desconto' + (order.coupon ? ' (' + order.coupon + ')' : '') + ': -' + money(order.discount));
   t.size(0x11).bold(true).line('TOTAL: ' + money(order.total)).size(BODY).bold(false);
   if (porPessoa && porPessoa.cobrar.length) {
@@ -283,20 +307,24 @@ export function deliveryTicket(order, store, rotulo) {
 }
 
 // ---- Via das bebidas: sai junto com a via do entregador (pra grampear). NÃO vai pra produção. ----
-export function bebidaTicket(order) {
-  const bebidas = (order.items || []).filter((it) => it.catId === 'bebidas');
+// so: é o único papel do pedido (só água ou bala, no balcão): leva também o valor e o pagamento.
+export function bebidaTicket(order, so = false) {
+  const bebidas = (order.items || []).filter(semPreparo);
   if (!bebidas.length) return null;
   const t = new Ticket();
   t.align(1).size(0x11).bold(true).line(pedidoLabel(order)).size(0).bold(false);
-  t.line(tomarNaLoja(order) ? 'BEBIDAS - servir na loja' : 'BEBIDAS - vai com a entrega');
+  t.line(so ? 'PDV - entregar no balcao' : tomarNaLoja(order) ? 'BEBIDAS - servir na loja' : viaDoCliente(order) ? 'BEBIDAS - entregar no balcao' : 'BEBIDAS - vai com a entrega');
+  avisoJunto(t, order);
   t.align(0).rule();
   t.size(BODY).bold(true);
   bebidas.forEach((b) => {
     const sab = (b.blocos || []).find((x) => x.t === 'sec' && /sabor/i.test(x.nome || ''));
     const bl = bebidaLinha(b);
-    t.line(bl.qtd + 'x ' + noAccent(b.nome) + noAccent(bl.txt));
+    const lin = bl.qtd + 'x ' + noAccent(b.nome) + noAccent(bl.txt);
+    if (misturado(order)) wrap(lin + ' - ' + lugar(order, b).toUpperCase()).forEach((l) => t.line(l)); else t.line(lin);
     if (order.canal === 'whatsapp') obsDoItem(b).forEach((o) => wrap('> ' + noAccent(o)).forEach((l) => t.line('   ' + l)));   // "bem gelada", de quem e
   });
+  if (so) { const p = pixAntes(order); t.bold(false).rule().bold(true).line(money(order.total)).line(p?.caiu === true && !p.falta ? jaPagou(order) : 'COBRAR (' + forma(order) + ')'); }
   t.bold(false).size(0);
   t.line(''.padEnd(WIDTH, '='));
   t.cut();
@@ -307,15 +335,16 @@ export function bebidaTicket(order) {
 export function productionTickets(order) {
   // Bebidas (água, refri, etc.) NÃO geram via de produção: a cozinha não faz bebida.
   // Elas saem só na via do entregador (aviso "TEM BEBIDA"). Veja deliveryTicket.
-  const units = explode((order.items || []).filter((it) => it.catId !== 'bebidas'));
+  const units = explode((order.items || []).filter((it) => !semPreparo(it)));
   const total = units.length;
   const chunks = [];
   units.forEach((it, idx) => {
     const t = new Ticket();
-    t.align(1).size(0x11).bold(true).line(pedidoLabel(order)).size(BODY).bold(false);
-    if (ifoodLinha(order)) t.bold(true).line(ifoodLinha(order)).bold(false);
+    t.align(1).size(0x11).bold(true).line(pedidoLabel(order, it)).size(BODY).bold(false);
+    if (origemLinha(order)) t.bold(true).line(origemLinha(order)).bold(false);
+    avisoJunto(t, order);
     t.line('Producao ' + padNum(idx + 1) + ' - Item ' + String(idx + 1).padStart(2, '0') + ' de ' + String(total).padStart(2, '0'));
-    avisoNaLoja(t, order);
+    avisoDoLugar(t, order, it);
     t.align(0).rule();
     t.bold(true).size(0x11).line(it.nomeCozinha || it.nome).size(BODY).bold(false);   // nomeCozinha/blocosCozinha: iFood no padrão do cardápio (ifood-valores.js)
     const blocos = it.blocosCozinha || it.blocos || [];
@@ -463,7 +492,9 @@ export const printer = {
       ? [deliveryTicket(order, store, 'VIA CAIXA IFOOD (SANGRIA)'), deliveryTicket(order, store)]
       : [deliveryTicket(order, store)];
     const bebida = bebidaTicket(order); // sai logo após a via do entregador, pra grampear junto
-    const jobs = [...vias, ...(bebida ? [bebida] : []), ...productionTickets(order)];
+    // só água ou bala, no balcão: um papel pequeno e pronto (Dijalma, 29/12/2026: "gasta papel")
+    const soPequeno = viaDoCliente(order) && (order.items || []).length > 0 && order.items.every(semPreparo);
+    const jobs = soPequeno ? [bebidaTicket(order, true)] : [...vias, ...(bebida ? [bebida] : []), ...productionTickets(order)];
     if (pcfg.method === 'serial') { for (const j of jobs) { await this.writeSerial(j); await new Promise((r) => setTimeout(r, 250)); } }
     else { await this.qzPrint(jobs); }
     return jobs.length;

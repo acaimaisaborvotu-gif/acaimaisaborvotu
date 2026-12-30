@@ -6,7 +6,7 @@
 
 import { CONFIG, hasSupabase } from './config.js';
 import { sb, statusManualEfetivo } from './data.js';
-import { printer, pagamentoSeparado, pixAntes, pagaNoBalcao, foneLegivel, tomarNaLoja } from './printing.js';
+import { printer, pagamentoSeparado, pixAntes, pagaNoBalcao, foneLegivel, ondeEh } from './printing.js';
 import { pedidoComValorLoja } from './ifood-valores.js';
 import { vigiarVersao, voltouDeAtualizacao } from './painel-versao.js';
 import { renderPDV, pdvAberto, pdvAvisos, pdvNaoImprimiu } from './pdv.js';
@@ -248,7 +248,7 @@ function renderApp() {
     dashboard: () => renderDashboard(document.getElementById('tabContent'), client, STORE_SLUG),
     atribuicao: () => renderAttribution(document.getElementById('tabContent'), client, STORE_SLUG),
     cardapio: renderCardapio, config: renderConfig, acessos: renderAcessos, impressora: renderImpressora,
-    pdv: () => renderPDV(document.getElementById('tabContent'), { client, slug: STORE_SLUG, aoLancar: pdvLancado, temImpressora, irAosPedidos: () => { tab = 'pedidos'; filter = 'ativos'; renderApp(); } }),
+    pdv: () => renderPDV(document.getElementById('tabContent'), { client, slug: STORE_SLUG, aoLancar: pdvLancado, temImpressora, salvarAjuste: salvarAjustePDV, irAosPedidos: () => { tab = 'pedidos'; filter = 'ativos'; renderApp(); } }),
   }[tab])();
   avisosDoTopo();
 }
@@ -410,7 +410,7 @@ function orderCard(o) {
     ]),
     el('div', { class: 'obody' }, [
       el('div', { class: 'ocust', text: o.customer_name }),
-      el('div', { class: 'oinfo', text: `${foneLegivel(o.customer_phone)} · ${tomarNaLoja(o) ? '🍨 TOMAR NA LOJA' : o.delivery_type === 'retirada' ? 'Retirada' : 'Entrega'}` }),
+      el('div', { class: 'oinfo', text: `${foneLegivel(o.customer_phone)} · ${{ 'Tomar na loja': '🍨 TOMAR NA LOJA', Viagem: '🛍 VIAGEM', 'Loja e viagem': '🍨 LOJA E 🛍 VIAGEM' }[ondeEh(o)] || ondeEh(o)}` }),
       o.canal === 'ifood' ? ifoodCancelRecusado(o) : null,
       o.canal === 'ifood' ? ifoodDisputa(o) : null,
       o.canal === 'ifood' ? ifoodInfo(o) : null,
@@ -438,7 +438,7 @@ function orderCard(o) {
         const hhmm = String(lim.getHours()).padStart(2, '0') + 'h' + String(lim.getMinutes()).padStart(2, '0');
         return el('div', { class: 'oeta', text: (o.delivery_type === 'retirada' ? '⏱ Pronto até ' : '⏱ Entrega até ') + hhmm });
       })(),
-      el('div', { class: 'oitems' }, (o.items || []).map((it) => el('div', { class: 'it', html: `<b>${it.qtd}x ${escapeHtml(it.nome)}</b>${it.detalhes?.length ? `<small>${escapeHtml(it.detalhes.join(', '))}</small>` : ''}` }))),
+      el('div', { class: 'oitems' }, (o.items || []).map((it) => el('div', { class: 'it', html: `<b>${it.qtd}x ${escapeHtml(it.nome)}${ondeEh(o, it) ? ' (' + ondeEh(o, it).toLowerCase() + ')' : ''}</b>${it.detalhes?.length ? `<small>${escapeHtml(it.detalhes.join(', '))}</small>` : ''}` }))),
       el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, [
         el('span', { class: 'tag-pay', text: (pagaNoBalcao(o) ? 'Paga no balcão' : { pix: 'PIX', cartao: 'Cartão', dinheiro: 'Dinheiro' }[o.payment_method] || o.payment_method || '') + (o.payment_method === 'dinheiro' && o.change_for ? ` (troco p/ R$ ${o.change_for})` : '') }),
         o.printed ? el('span', { class: 'tag-pay', style: 'background:rgba(43,174,102,.12);color:var(--ok)', text: '🖨 impresso' }) : null,
@@ -467,6 +467,14 @@ function totalCard(o) {
   ];
 }
 
+// Um ajuste do PDV (o prazo do balcão), em cima do que está salvo AGORA: a cópia deste computador pode ser velha.
+async function salvarAjustePDV(x) {
+  const { data: agora } = await client.from('store_config').select('settings').eq('store_slug', STORE_SLUG).maybeSingle();
+  if (!agora?.settings) return toast('Não consegui guardar o tempo');
+  const settings = { ...agora.settings, ...x };
+  const { error } = await client.from('store_config').upsert({ store_slug: STORE_SLUG, settings, updated_at: new Date().toISOString() });
+  if (error) return toast('Não consegui guardar o tempo'); cfg.settings = settings;
+}
 // Lançado no PDV: já entra aceito. Mostra na lista na hora e imprime como no aceite.
 async function pdvLancado({ id }) {
   let data = null;
@@ -1306,7 +1314,7 @@ function renderConfig() {
     if (error) { pdvOn.checked = !pdvOn.checked; return toast('Erro ao salvar'); }
     cfg.settings = saved; toast(saved.pdv ? 'Aba PDV ligada' : 'Aba PDV desligada'); renderApp();
   });
-  const pdvCard = el('div', { class: 'panel-card' }, [el('h3', { text: 'PDV' }), el('p', { class: 'hint', text: 'Mostra a aba PDV, para a equipe lançar o pedido que fechou no balcão, no telefone ou no WhatsApp. Entra na mesma numeração, já aceito, imprime e conta no relatório. Só lança no computador da impressora. Salva ao tocar. Nos computadores que já estão com o painel aberto, aperte F5.' }), el('div', { class: 'frow' }, [el('label', { text: 'Mostrar a aba PDV' }), el('label', { class: 'switch' }, [pdvOn, el('span')])])]);
+  const pdvCard = el('div', { class: 'panel-card' }, [el('h3', { text: 'PDV' }), el('p', { class: 'hint', text: 'Mostra a aba PDV, para a equipe lançar o pedido que fechou no balcão, no telefone ou no WhatsApp. Entra na mesma numeração, já aceito, imprime e conta no relatório. Só lança no computador da impressora. Salva ao tocar. Nos computadores que já estão com o painel aberto, aperte F5.' }), el('div', { class: 'frow' }, [el('label', { text: 'Mostrar a aba PDV' }), el('label', { class: 'switch', style: 'flex:none' }, [pdvOn, el('span')])])]);
 
   const save = el('button', { class: 'btn btn-primary', style: 'margin:6px 0 30px', text: 'Salvar configurações', onclick: async (e) => {
     const semData = s.horariosEspeciais.some((x) => !x.data), repetida = new Set(s.horariosEspeciais.map((x) => x.data)).size !== s.horariosEspeciais.length;
@@ -1317,7 +1325,7 @@ function renderConfig() {
     // E a cópia deste computador pode ser velha: o status e a aba PDV valem como estão no banco agora.
     const { data: agora } = await client.from('store_config').select('settings').eq('store_slug', STORE_SLUG).maybeSingle();
     const fresh = agora?.settings || currentSettings();
-    const settings = { ...s, statusManual: fresh.statusManual, statusManualDia: fresh.statusManualDia, pdv: fresh.pdv };
+    const settings = { ...s, statusManual: fresh.statusManual, statusManualDia: fresh.statusManualDia, pdv: fresh.pdv, pdvMinutos: fresh.pdvMinutos };
     const { error } = await client.from('store_config').upsert({ store_slug: STORE_SLUG, settings, updated_at: new Date().toISOString() });
     if (error) { toast('Erro ao salvar'); e.target.disabled = false; return; }
     cfg.settings = settings; toast('Configurações salvas. Já valem pro cliente.'); e.target.disabled = false;
