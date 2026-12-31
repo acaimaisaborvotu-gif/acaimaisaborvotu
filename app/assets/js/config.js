@@ -10,6 +10,8 @@ export const CONFIG = {
   STORE_ID: 'acai-mais-sabor', // identificador da loja (preparado p/ multi-loja)
   GTM_ID: 'GTM-WC3TM37P',
   WHATSAPP_FALLBACK: '5517996653639',
+  // confere se o telefone do pedido existe no WhatsApp (numero.js). Vazio = não confere.
+  CONFERE_NUMERO_URL: 'https://qxnkpcnkjwnhkhahwwrf.supabase.co/functions/v1/nina-ligacoes/numero',
 };
 
 export const hasSupabase = () =>

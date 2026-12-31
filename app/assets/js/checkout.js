@@ -4,6 +4,7 @@
 // =============================================================================
 
 import { el, money, toast, maskPhone, phoneCanon, phoneValido, ICON_WHATS } from './util.js';
+import { numeroTemWhatsApp } from './numero.js';
 import * as cart from './cart.js';
 import { getStore, getSettings, isOpenNow, tempoEntrega, tempoRetirada, submitOrder, openOrdersCount, validarCupomServidor, captureLead, taxaBairro, sugestaoBairro, precosVersao, esgotadosNaSacola } from './data.js';
 import { getAttribution, clearAttribution } from './attribution.js';
@@ -106,17 +107,40 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
       aplicaTel();
     });
     tel.addEventListener('change', aplicaTel);
+    // o número não existe no WhatsApp: fica escrito embaixo do campo até a pessoa corrigir
+    const semWhats = el('div', { style: 'display:none;color:#c62828;font-weight:700;font-size:.92rem;line-height:1.35;margin:8px 0 10px', role: 'alert' });
+    let avisado = '';
+    const some = () => { if (maskPhone(tel.value) === avisado) return; avisado = ''; semWhats.style.display = 'none'; if (!btn.disabled) btn.textContent = 'Continuar'; };
+    tel.addEventListener('input', some); tel.addEventListener('change', some);
     body.append(
       el('div', { class: 'sheet-title', text: 'Pra começar' }),
       el('div', { class: 'sheet-desc', text: 'Só o nome e o telefone pra identificar o pedido.' }),
-      field('Nome', nome), field('Telefone / WhatsApp', tel),
+      field('Nome', nome), field('Telefone / WhatsApp', tel), semWhats,
     );
-    setFoot('Continuar', () => {
+    const btn = setFoot('Continuar', async () => {
       // Re-le direto dos campos: cobre autofill que preencheu sem disparar evento.
       state.nome = nome.value.trim();
       state.telefone = maskPhone(tel.value);
       if (state.nome.length < 2) return toast('Digite seu nome');
       if (!phoneValido(state.telefone)) return toast('Telefone inválido. Confira o DDD e o número.');
+      // confere no WhatsApp (até 5 s). Não existe: avisa, e o segundo toque segue (2 de 45 clientes bons não têm, medido em
+      // 31/12/2026); o painel da loja mostra a faixa para ligar antes de fazer. Sem resposta, segue sem marca
+      const conferido = state.telefone;
+      if (settings.conferirNumero !== false && avisado !== conferido) {
+        btn.disabled = true; btn.textContent = 'Conferindo o número...';
+        const existe = await numeroTemWhatsApp(conferido);
+        if (!btn.isConnected) return;   // fechou o pedido enquanto conferia
+        btn.disabled = false; btn.textContent = 'Continuar';
+        if (maskPhone(tel.value) !== conferido) return;   // mudou o número no meio: confere o novo
+        state.semWhats = existe === false;
+        if (existe === false) {
+          avisado = conferido;
+          semWhats.textContent = `Não achamos WhatsApp no número ${conferido}. Digitou certo? É por ele que a loja confirma o seu pedido.`;
+          semWhats.style.display = '';
+          btn.textContent = 'O número está certo, continuar';
+          return;
+        }
+      }
       // captura de abandono (best-effort, nao trava o fluxo) + lead no GTM, 1x por checkout
       if (!leadEnviado) {
         leadEnviado = true;
@@ -321,7 +345,7 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
       customer: { nome: state.nome.trim(), telefone: state.telefone.trim() },
       items: items.map((i) => ({ nome: i.print?.titulo || i.nome, prodNome: i.prodNome || i.nome, detalhes: i.print?.detalhes || [], blocos: i.print?.blocos || [], qtd: i.qtd, precoUnit: i.precoUnit, tipo: i.tipo, refId: i.refId, catId: i.catId, tamanho: i.tamanho || null, acomps: i.acomps || [] })),
       totals: { subtotal: sub, taxa: taxa(), desconto: desconto(), total: total() },
-      atribuicao: getAttribution(),
+      atribuicao: state.semWhats ? { ...(getAttribution() || {}), sem_whatsapp: true } : getAttribution(),
       coupon: state.cupom?.codigo || null,
       payment: { metodo: state.metodo, trocoPara: state.metodo === 'dinheiro' ? state.trocoPara : '' },
       delivery: { tipo: state.tipo, endereco, etaMin: state.tipo === 'entrega' ? eta.min : retMin, etaMax: state.tipo === 'entrega' ? eta.max : retMin },
@@ -394,6 +418,7 @@ export function openCheckout({ openOrders: ooInicial = 0 } = {}) {
     btn.disabled = disabled;
     btn.addEventListener('click', onClick);
     foot.append(btn);
+    return btn;
   }
 
   function render() {

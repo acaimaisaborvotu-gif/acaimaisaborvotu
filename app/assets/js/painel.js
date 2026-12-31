@@ -455,6 +455,9 @@ function orderCard(o) {
       o.canal === 'ifood' ? ifoodCancelRecusado(o) : null,
       o.canal === 'ifood' ? ifoodDisputa(o) : null,
       o.canal === 'ifood' ? ifoodInfo(o) : null,
+      // o número que a pessoa digitou no site não existe no WhatsApp (pedido falso de 30/12/2026): ligar antes de fazer
+      o.atribuicao?.sem_whatsapp === true && !['entregue', 'cancelado'].includes(o.status)
+        ? el('div', { class: 'osemwhats', style: 'background:#c62828;color:#fff;border-radius:10px;padding:10px 12px;font-weight:800;margin:6px 0;text-align:center;line-height:1.3', html: '📵 NÚMERO SEM WHATSAPP<br><span style="font-weight:600;font-size:.85rem">Pode ser pedido falso: ligue antes de fazer</span>' }) : null,
       // 1º pedido desse telefone: confira antes de mandar o entregador.
       o._pedidosDoCliente === 1
         ? el('div', { class: 'oinfo', style: 'background:rgba(232,150,0,.14);color:#a06400;border-radius:8px;padding:5px 8px;font-weight:700;margin:4px 0',
@@ -479,7 +482,7 @@ function orderCard(o) {
         const hhmm = String(lim.getHours()).padStart(2, '0') + 'h' + String(lim.getMinutes()).padStart(2, '0');
         return el('div', { class: 'oeta', text: (o.delivery_type === 'retirada' ? '⏱ Pronto até ' : '⏱ Entrega até ') + hhmm });
       })(),
-      el('div', { class: 'oitems' }, (o.items || []).map((it) => el('div', { class: 'it', html: `<b>${it.qtd}x ${escapeHtml(it.nome)}${ondeEh(o, it) ? ' (' + ondeEh(o, it).toLowerCase() + ')' : ''}</b>${it.detalhes?.length ? `<small>${escapeHtml(it.detalhes.join(', '))}</small>` : ''}` }))),
+      el('div', { class: 'oitems' }, (o.items || []).map((it) => el('div', { class: 'it', html: `<b>${Number(it.qtd) || 1}x ${escapeHtml(it.nome)}${ondeEh(o, it) ? ' (' + ondeEh(o, it).toLowerCase() + ')' : ''}</b>${it.detalhes?.length ? `<small>${escapeHtml(it.detalhes.join(', '))}</small>` : ''}` }))),
       el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, [
         el('span', { class: 'tag-pay', text: (pagaNoBalcao(o) ? 'Paga no balcão' : { pix: 'PIX', cartao: 'Cartão', dinheiro: 'Dinheiro' }[o.payment_method] || o.payment_method || '') + (o.payment_method === 'dinheiro' && o.change_for ? ` (troco p/ R$ ${o.change_for})` : '') }),
         o.printed ? el('span', { class: 'tag-pay', style: 'background:rgba(43,174,102,.12);color:var(--ok)', text: '🖨 impresso' }) : null,
