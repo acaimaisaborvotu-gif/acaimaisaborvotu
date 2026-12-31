@@ -106,13 +106,27 @@ function avisoSomDepoisDeAtualizar() {
   document.body.append(faixa);
 }
 
-async function loadOrders() {
-  const { data } = await client.from('orders').select('*')
-    .eq('store_slug', STORE_SLUG)
-    .gte('created_at', new Date(Date.now() - 86400000).toISOString())
-    .order('created_at', { ascending: false });
-  orders = data || [];
-  await marcarClientesNovos(orders);
+// De minuto em minuto o painel baixava TODOS os pedidos de 24 horas, em cada tela aberta: uns 400 MB por dia (30/12/2026). Agora a lista inteira
+// só ao abrir e a cada 15 minutos; no meio, só o que mudou. Os 2 minutos de folga pegam o pedido que terminou de gravar depois da última leitura.
+const LISTA_INTEIRA_MS = 15 * 60000, FOLGA_MS = 2 * 60000;
+let lidoAte = 0, inteiraEm = 0;
+async function loadOrders(soNovidade = false) {
+  const desde = new Date(Date.now() - 86400000).toISOString();
+  const leve = soNovidade && lidoAte > 0 && Date.now() - inteiraEm < LISTA_INTEIRA_MS;
+  let busca = client.from('orders').select('*').eq('store_slug', STORE_SLUG).gte('created_at', desde);
+  if (leve) busca = busca.gte('updated_at', new Date(lidoAte - FOLGA_MS).toISOString());
+  const { data, error } = await busca.order('created_at', { ascending: false });
+  if (error || !data) { if (!soNovidade) orders = []; return; }   // sem internet na releitura: a lista fica como está
+  if (leve) {
+    const novos = new Map(data.map((o) => [o.id, o]));
+    const marca = new Map(orders.map((o) => [o.id, o._pedidosDoCliente]));
+    data.forEach((o) => { if (marca.get(o.id) !== undefined) o._pedidosDoCliente = marca.get(o.id); });
+    orders = [...data, ...orders.filter((o) => !novos.has(o.id))]
+      .filter((o) => new Date(o.created_at) >= new Date(desde)).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  } else { orders = data; inteiraEm = Date.now(); }
+  lidoAte = Math.max(lidoAte, ...data.map((o) => new Date(o.updated_at || o.created_at).getTime()));
+  if (!lidoAte) lidoAte = Date.now() - FOLGA_MS;                  // loja que ainda não teve pedido hoje
+  await marcarClientesNovos(leve ? orders.filter((o) => o._pedidosDoCliente === undefined) : orders);
   await checarIfood();
 }
 
@@ -139,7 +153,7 @@ async function marcarClientesNovos(lista) {
     if (error) return;                       // migração 0026 ainda não rodou: segue sem o selo
     const so = (t) => String(t || '').replace(/\D/g, '').replace(/^55/, '');
     const mapa = new Map((data || []).map((r) => [so(r.phone), Number(r.pedidos) || 0]));
-    lista.forEach((o) => { o._pedidosDoCliente = mapa.get(so(o.customer_phone)); });
+    orders.forEach((o) => { const t = so(o.customer_phone); if (mapa.has(t)) o._pedidosDoCliente = mapa.get(t); });
   } catch (e) {}
 }
 
@@ -150,7 +164,7 @@ function subscribeOrders() {
       if (!orders.some((o) => o.id === p.new.id)) orders.unshift(p.new); if (!ehTeste(p.new) && p.new.status !== 'cancelado' && p.new.canal !== 'pdv') alertNew(); renderOrders();   // pedido da loja de TESTE do iFood não toca alarme; pedido que já chega cancelado também não
     })
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: `store_slug=eq.${STORE_SLUG}` }, (p) => {
-      const i = orders.findIndex((o) => o.id === p.new.id); if (i >= 0) orders[i] = p.new; renderOrders();
+      const i = orders.findIndex((o) => o.id === p.new.id); if (i >= 0) orders[i] = p.new; const k = (anterior || []).findIndex((o) => o.id === p.new.id); if (k >= 0) anterior[k] = p.new; renderOrders();
     })
     .subscribe();
 }
@@ -168,7 +182,7 @@ async function safeRefresh() {
   if (document.visibilityState !== 'visible' || !session) return;
   try {
     const before = new Set(orders.map((o) => o.id));
-    await loadOrders();
+    await loadOrders(true);
     if (!channel || channel.state !== 'joined') subscribeOrders();
     const temNovo = orders.some((o) => o.status === 'novo' && !before.has(o.id));
     renderOrders();
@@ -363,6 +377,32 @@ function avisosDoTopo() {
 // lançado no PDV e ainda sem papel, passado o tempo de imprimir
 const pdvSemPapel = (o) => o.canal === 'pdv' && o.status === 'aceito' && !o.printed && Date.now() - new Date(o.created_at) > 15000;
 
+// "ontem 20:58" ou "29/12 20:58" quando o pedido não é de hoje: a lista traz 24 horas, e o #133 de ontem não é o #133 de hoje.
+const diaSP = (dt) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date(dt));
+const deHoje = (o) => diaSP(o.created_at) === diaSP(Date.now());
+const diaCurto = (o) => diaSP(o.created_at).split('-').reverse().slice(0, 2).join('/');
+const horaDe = (o) => new Date(o.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+// Dia anterior: o último dia com pedido antes de hoje (a loja pode ter ficado fechada ontem). Só busca quando a equipe toca, para não pesar
+// o painel. Serve para reimprimir e para cancelar o que ficou errado (pedido da loja, 30/12/2026).
+let anterior = null;   // a lista já buscada: pedido novo entrando redesenha a aba, sem buscar de novo nem piscar
+async function renderDiaAnterior(host) {
+  const lugar = el('div', {}, [el('div', { class: 'spin', style: 'margin:40px auto' })]); host.append(lugar);
+  const mostrar = () => { lugar.innerHTML = ''; lugar.append(el('h3', { text: `Pedidos de ${diaCurto(anterior[0])}`, style: 'margin:0 0 10px' }), el('div', { class: 'orders' }, anterior.map(orderCard))); };
+  if (anterior?.length) return mostrar();
+  const dizer = (t) => { lugar.innerHTML = ''; lugar.append(el('div', { class: 'empty' }, [el('p', { text: t })])); };
+  const pedidos = () => client.from('orders').select('*').eq('store_slug', STORE_SLUG), inicio = (dia) => new Date(dia + 'T00:00:00-03:00').toISOString();
+  const { data: ultimo, error } = await pedidos().lt('created_at', inicio(diaSP(Date.now()))).order('created_at', { ascending: false }).limit(1);
+  if (error) return dizer('Não deu para buscar agora. Confira a internet e toque de novo.');
+  if (!ultimo?.length) return dizer('Nenhum pedido antes de hoje.');
+  const dia = diaSP(ultimo[0].created_at);
+  const { data, error: erro } = await pedidos().gte('created_at', inicio(dia)).lt('created_at', inicio(diaSP(Date.now()))).order('created_at', { ascending: false });
+  if (erro) return dizer('Não deu para buscar agora. Confira a internet e toque de novo.');
+  anterior = (data || []).filter((o) => !ehTeste(o));
+  if (!anterior.length) return dizer('Nenhum pedido antes de hoje.');
+  mostrar();
+}
+
 function renderOrders() {
   avisosDoTopo();
   if (tab !== 'pedidos') return;
@@ -370,20 +410,21 @@ function renderOrders() {
   host.innerHTML = '';
   host.append(lojaStatusControl());
   if (ifoodParado) host.append(el('div', { style: 'background:#fdecea;color:#b4231c;border-radius:10px;padding:10px 12px;font-weight:800;margin:8px 0', text: '⚠ A conexão com o iFood parou de responder. Pedidos do iFood podem não estar chegando: confira o tablet do iFood e avise o suporte.' }));
-  const filters = [['ativos', 'Em andamento'], ['novo', 'Novos'], ['producao', 'Em produção'], ['pronto', 'Prontos'], ['saiu', 'Saíram'], ['entregue', 'Entregues'], ['todos', 'Todos'], ['relatorio', 'Relatório do dia']];
+  const filters = [['ativos', 'Em andamento'], ['novo', 'Novos'], ['producao', 'Em produção'], ['pronto', 'Prontos'], ['saiu', 'Saíram'], ['entregue', 'Entregues'], ['todos', 'Todos'], ['anterior', 'Dia anterior'], ['relatorio', 'Relatório do dia']];
   // Aba dos pedidos da LOJA DE TESTE do iFood (homologação): só aparece se houver algum.
   if (orders.some((o) => o.ifood_teste)) filters.push(['ifood_teste', '🧪 iFood teste']);
   // Aba dos pedidos de TESTE da Lia (IA do WhatsApp): só aparece se houver algum.
   if (orders.some((o) => o.lia_teste)) filters.push(['lia_teste', '🧪 WhatsApp teste']);
   host.append(el('div', { class: 'pn-filters' }, filters.map(([id, label]) => {
     const b = el('button', { class: id === filter ? 'active' : '', text: label });
-    b.addEventListener('click', () => { filter = id; renderOrders(); });
+    b.addEventListener('click', () => { filter = id; anterior = null; renderOrders(); });
     return b;
   })));
   const reais = orders.filter((o) => !ehTeste(o));
   const testes = orders.filter((o) => o.ifood_teste);
   const testesLia = orders.filter((o) => o.lia_teste);
   if (filter === 'relatorio') { renderReport(host); return; }
+  if (filter === 'anterior') { renderDiaAnterior(host); return; }
   let list = reais;
   if (filter === 'ifood_teste') { list = testes; host.append(painelTesteIfood(testes)); }
   else if (filter === 'lia_teste') { list = testesLia; host.append(painelTesteLia(testesLia)); }
@@ -405,7 +446,7 @@ function orderCard(o) {
           : o.canal === 'pdv'
             ? el('span', { style: 'background:#4a1052;color:#fff;border-radius:6px;padding:2px 7px;font-weight:800;font-size:.72rem', title: o.atribuicao?.lancado_por ? 'Lançado por ' + o.atribuicao.lancado_por : '', text: 'PDV · ' + ({ telefone: 'telefone', whatsapp: 'WhatsApp' }[o.atribuicao?.pdv_origem] || 'balcão') })
           : null,
-      el('span', { class: 'otime', text: new Date(o.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }),
+      el('span', { class: 'otime', text: (deHoje(o) ? '' : diaCurto(o) + ' ') + horaDe(o) }),
       el('span', { class: 'ostatus', style: `background:${STATUS_COLOR[o.status]}22;color:${STATUS_COLOR[o.status]}`, text: s.label }),
     ]),
     el('div', { class: 'obody' }, [
@@ -448,7 +489,7 @@ function orderCard(o) {
     ]),
     el('div', { class: 'oactions' }, [
       el('button', { class: 'btn btn-ghost mini', style: 'flex:0 0 auto', html: '🖨', title: 'Reimprimir', onclick: () => doPrint(o) }),
-      (profile.role === 'owner' && !['entregue', 'cancelado'].includes(o.status))
+      (profile.role === 'owner' && o.status !== 'cancelado' && !(o.status === 'entregue' && o.canal === 'ifood'))   // finalizado também cancela, menos no iFood
         ? el('button', { class: 'btn btn-ghost mini', style: 'flex:0 0 auto;color:var(--danger)', text: 'Cancelar', title: 'Cancelar pedido', onclick: () => cancelOrder(o) }) : null,
       nextStep(o) ? el('button', { class: 'btn btn-primary', text: nextStep(o).action, onclick: () => advance(o) }) : el('span', { class: 'muted', style: 'flex:1;text-align:center', text: o.status === 'cancelado' ? 'Pedido cancelado' : 'Pedido finalizado' }),
     ]),
@@ -667,10 +708,12 @@ async function cancelOrder(o) {
     const m = lista[Number(resp) - 1];
     if (!m) return toast('Motivo inválido. Nada foi cancelado.');
     upd.ifood_motivo_cancel = m.codigo;
+  } else if (o.status === 'entregue' || !deHoje(o)) {
+    if (!confirm(`${o.status === 'entregue' ? 'ATENÇÃO: este pedido JÁ FOI FINALIZADO.' : 'ATENÇÃO: este pedido não é de hoje.'}\n\nPedido ${num} de ${deHoje(o) ? 'hoje' : diaCurto(o)}, às ${horaDe(o)}\n${o.customer_name || 'Sem nome'} • ${money(o.total)}\n\nCancelar mesmo assim? Ele sai das vendas desse dia e não dá para voltar atrás.`)) return;
   } else if (!confirm(`Cancelar o pedido ${num}? O cliente vai ver como cancelado e ele sai do faturamento.`)) return;
   const { error } = await client.from('orders').update(upd).eq('id', o.id);
   if (error) return toast('Erro ao cancelar');
-  o.status = 'cancelado'; renderOrders();
+  o.status = 'cancelado'; orders.forEach((x) => { if (x.id === o.id) x.status = 'cancelado'; }); renderOrders();
   toast(`Pedido ${num} cancelado`);
 }
 

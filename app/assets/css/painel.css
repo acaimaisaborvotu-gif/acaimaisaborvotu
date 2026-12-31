@@ -155,6 +155,9 @@ body.com-pdv .sheet-produto .opt-group > :not(.opt) { grid-column: 1 / -1; margi
 body.com-pdv .sheet-produto .opt { margin: 0; padding: 7px 10px; cursor: pointer; }
 body.com-pdv .sheet-produto .seg-recip { max-width: 360px; }
 body.com-pdv .sheet-produto .seg-recip + div { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px 10px; margin-top: 6px; }
+.sheet-separa { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 16px; background: #fbf7fc; border-top: 1px solid var(--line); font-size: .82rem; color: var(--ink-soft); white-space: nowrap; }
+.sheet-separa button { border: 1.5px solid var(--line); background: #fff; border-radius: 999px; padding: 3px 11px; font-size: .8rem; font-weight: 700; color: var(--ink-soft); }
+.sheet-separa button.on { background: var(--roxo-700); border-color: var(--roxo-700); color: #fff; }
 body.com-pdv .toast-wrap { bottom: auto; top: 116px; }
 body.com-pdv .sheet-produto .opt { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; text-align: left; }
 body.com-pdv .sheet-produto .opt .oname { line-height: 1.2; } body.com-pdv .sheet-produto .opt .oprice { grid-column: 1; font-size: .8rem; }
@@ -169,14 +172,17 @@ body.com-pdv .sheet-produto .opt :is(.stepper, .mark, .out-tag) { grid-column: 2
   body.com-pdv .sheet-produto .opt-group { display: block; break-inside: avoid; margin: 0; padding-bottom: clamp(5px, 1.2vh, 12px); }
   body.com-pdv .sheet-produto .opt-group:has(> .opt-head:only-child) { display: none; }
   body.com-pdv .sheet-produto .opt-head { margin: 0 0 3px; } body.com-pdv .sheet-produto .opt-head .t { font-size: .84rem; color: var(--roxo-700); } body.com-pdv .sheet-produto .opt-head :is(small, .opt-req, .opt-opt) { display: none; }
-  body.com-pdv .sheet-produto .opt { display: flex; align-items: center; gap: 6px; width: 100%; min-height: clamp(22px, 3.75vh, 31px); padding: 0 8px; margin: 0 0 clamp(2px, .45vh, 4px); border-width: 1.5px; border-radius: 9px; transition: none; box-shadow: none; }
-  body.com-pdv .sheet-produto .opt .oname { flex: 1; min-width: 0; font-size: .84rem; line-height: 1.1; } body.com-pdv .sheet-produto .opt .oprice { font-size: .74rem; }
+  /* altura fixa e nome numa linha só: a linha que crescia ao ser marcada empurrava o grupo inteiro para outra coluna (foto da loja, 30/12/2026) */
+  body.com-pdv .sheet-produto .opt { display: flex; align-items: center; gap: 6px; width: 100%; height: clamp(22px, 3.75vh, 31px); padding: 0 8px; margin: 0 0 clamp(2px, .45vh, 4px); border-width: 1.5px; border-radius: 9px; transition: none; box-shadow: none; }
+  body.com-pdv .sheet-produto .opt .oname { flex: 1; min-width: 0; font-size: .84rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } body.com-pdv .sheet-produto .opt .oprice { font-size: .74rem; }
   body.com-pdv .sheet-produto .opt .oprice.free { display: none; }
   body.com-pdv .sheet-produto .opt .mark { width: 18px; height: 18px; font-size: .7rem; } body.com-pdv .sheet-produto .opt .out-tag { padding: 1px 6px; font-size: .58rem; }
   body.com-pdv .sheet-produto .opt .stepper { gap: 4px; padding: 0; } body.com-pdv .sheet-produto .opt .stepper button { width: 21px; height: 20px; font-size: .95rem; line-height: 1; } body.com-pdv .sheet-produto .opt .stepper .n { min-width: 14px; font-size: .84rem; }
-  body.com-pdv .sheet-produto .opt:not(.sel) .stepper { display: none; }
+  body.com-pdv .sheet-produto .opt:not(.sel) .stepper, body.com-pdv .sheet-produto .opt.sel .oprice:has(+ .stepper) { display: none; }   /* marcado: o − 1 + entra no lugar do preço */
+  body.com-pdv .sheet-produto .opt.sel:has(.stepper) { gap: 3px; padding-right: 4px; } body.com-pdv .sheet-produto .opt.sel:has(.stepper) .oname { font-size: .76rem; letter-spacing: -.01em; } body.com-pdv .sheet-produto .opt.sel .stepper { gap: 1px; }
   body.com-pdv .sheet-produto .seg-recip { margin: 0 0 4px; gap: 6px; max-width: none; } body.com-pdv .sheet-produto .seg-recip .btn { padding: 5px !important; font-size: .84rem; } body.com-pdv .sheet-produto .seg-recip + div { display: block; margin: 0; }
   body.com-pdv .sheet-produto textarea.obs { min-height: 0; height: 44px; font-size: .84rem; padding: 6px 9px; }
+  body.com-pdv .sheet-separa { flex: none; height: 34px; padding: 0 16px; flex-wrap: nowrap; overflow-x: auto; }
   body.com-pdv .sheet-produto .sheet-foot { padding: 7px 16px; } body.com-pdv .sheet-produto .sheet-foot .btn { padding: 9px; }
 }
 

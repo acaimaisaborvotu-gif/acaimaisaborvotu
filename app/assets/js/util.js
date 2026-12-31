@@ -32,22 +32,15 @@ export function toast(msg) {
   setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 250); }, 2200);
 }
 
-// Foto do Supabase Storage -> versão redimensionada pela CDN (bem mais leve).
-// O navegador recebe WebP automático (header Accept), então fica minúsculo.
-// O ORIGINAL fica intacto no banco (não há reupload). URLs que não são do
-// Storage (ex: assets locais) passam direto.
-// IMPORTANTE: passa width E height iguais com resize=contain. Só `width` faria
-// o Supabase cortar pra width x altura-original (deformava/cortava a foto). Com
-// resize=contain a foto é só reduzida MANTENDO a proporção (sem corte nem
-// distorção); o recorte de exibição fica por conta do object-fit do CSS.
-// `box` = caixa máxima (px) em que a foto cabe; quality 1-100.
-export function imgUrl(url, box, quality = 72) {
-  if (!url || typeof url !== 'string') return url;
-  const marker = '/storage/v1/object/public/';
-  const i = url.indexOf(marker);
-  if (i < 0) return url;
-  const rendered = url.slice(0, i) + '/storage/v1/render/image/public/' + url.slice(i + marker.length);
-  return rendered + (rendered.includes('?') ? '&' : '?') + 'width=' + box + '&height=' + box + '&resize=contain&quality=' + quality;
+// Foto do cardapio ja no tamanho certo, servida pelo proprio site (/fotos-prontas/v1/{box}/{nome}.webp, feita da original).
+// Antes o Supabase reduzia na hora: o plano Pro inclui 100 fotos por mes e o cardapio tem 103 (30/12/2026). Foto que a loja subir depois, ou
+// tamanho fora da lista: vai a original, NUNCA a reducao do Supabase (render/image). Refazer: _preparado-2026-12-31-fotos/prontas.py.
+const PRONTAS = new Set(('1780635343002-006 1780687903723-frapes 1780687916987-milks 1781636170520-MONTEOSEU 1781636392926-MONTEOSEU 1781636404500-FRAPES 1781636407908-MILKSHAKE 1781636454495-220VOLTS 1781636458309-ARCOIRIS 1781636461806-BANANATRUFADA 1781636466084-BARBIE 1781636469079-BEIJINHO 1781636472166-BRASILEIRINHO 1781636488391-DAGALERA 1781636493445-DINAMITE 1781636498365-DOBRANCO 1781636503285-DOCHEFE 1781636508547-DOSSONHOS 1781636515365-FLORESTANEGRA 1781636651003-JOANINHA 1781636659437-KIDS 1781636665153-KITKAT 1781636676563-MANIA 1781636682444-MARAVILHOSO 1781636687565-MIXDEFRUTAS 1781636693913-MORANGUETE 1781636698930-NINHOTRUFADO 1781636703383-POWER 1781636710389-PREFERIDO 1781636716615-PRESTIGIO 1781636720479-QUEMAISSAI 1781636725867-QUEROMAIS 1781636731890-RASPAS 1781636742267-SABOR 1781636746834-SABOROSO 1781636757547-TANTOFAZ 1781636763082-TOP 1781636767769-TRENTO 1781637878399-CHOCOLATEQUENTE 1781637883763-FONDUE 1781638650638-PETITGATEAU 1781638655342-BROWNIE 1781707325607-5D685D6D284449A7BC67000CC28D33 1781707328785-056 1781746884361-059 1781746894243-069 1781746925703-3E6A126DFBBB47699BACB5492AA6C1 1781747041084-060 1781747045042-061 1781747055956-069 1781747061013-070 1781747064097-062 1781889185262-071 1791643014012-CHOCOBISCOITO 1791643014012-PREDILETO 1791643014012-SALADA-VERAO 1791643014012-SUPREMO 1791812454624-075 1798457730102-040 1798457766689-040 card-1791643014012-agua-c-gas card-1791643014012-agua-s-gas card-1791643014012-arco-iris card-1791643014012-banana-trufada card-1791643014012-barbie card-1791643014012-beijinho card-1791643014012-brasileirinho card-1791643014012-brownie card-1791643014012-chocobiscoito card-1791643014012-chocolate-quente card-1791643014012-chocomaster card-1791643014012-combo-predileto card-1791643014012-da-casa card-1791643014012-da-galera card-1791643014012-do-branco card-1791643014012-do-chefe card-1791643014012-dos-sonhos card-1791643014012-floresta-negra card-1791643014012-fondue card-1791643014012-frape card-1791643014012-joaninha card-1791643014012-kids card-1791643014012-mania card-1791643014012-milkshake card-1791643014012-mix-frutas card-1791643014012-monte card-1791643014012-moranguete card-1791643014012-ninho-trufado card-1791643014012-petit-gateau card-1791643014012-power card-1791643014012-preferido card-1791643014012-prestigio card-1791643014012-que-mais-sai card-1791643014012-quero-mais card-1791643014012-raspas card-1791643014012-refri-2l card-1791643014012-refri-600 card-1791643014012-refri-lata card-1791643014012-sabor card-1791643014012-saboroso card-1791643014012-salada-verao card-1791643014012-supremo card-1791643014012-trento').split(' '));
+const TAMANHOS = new Set([120, 240, 360, 400, 640, 900]);
+export function imgUrl(url, box) {
+  if (!url || typeof url !== 'string' || !url.includes('/storage/v1/object/public/')) return url;
+  const nome = url.split('?')[0].split('/').pop().replace(/\.\w+$/, '');
+  return PRONTAS.has(nome) && TAMANHOS.has(box) ? `/fotos-prontas/v1/${box}/${nome}.webp` : url;
 }
 
 // Normaliza nome de bairro pra comparar: tira acento, deixa minúsculo, remove a

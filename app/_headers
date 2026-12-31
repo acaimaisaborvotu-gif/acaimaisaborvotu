@@ -3,6 +3,10 @@
 /fotos-card/*
   Cache-Control: public, max-age=31536000, immutable
 
+# fotos do cardapio em cada tamanho (30/12/2026): foto nova entra com outro nome, entao pode guardar para sempre
+/fotos-prontas/*
+  Cache-Control: public, max-age=31536000, immutable
+
 # logo e icones leves (10/10/2026): mudam raramente; 1 semana de cache no celular
 /assets/img/logo-hero.webp
   Cache-Control: public, max-age=604800

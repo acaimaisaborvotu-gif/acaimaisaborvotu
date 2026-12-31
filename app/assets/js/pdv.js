@@ -142,11 +142,15 @@ export function pedidoDoPDV(d, slug, eta) {
   };
 }
 
-/** Só na loja (o site não vende): a barca e o sorvete por bola, com os mesmos preços que a Íaça usa (0041 e 0052). */
+/** Só na loja (o site não vende): só os adicionais, sem açaí (Tauany, 30/12/2026), a barca e o sorvete por bola, com os mesmos preços que a Íaça usa (0041 e 0052). */
 export function soNaLoja(m = menu(), settings = getSettings()) {
   const barca = settings.barca || { nome: 'BARCA', tamanhos: [{ id: 'barca-1300', ml: 1300, preco: 44 }, { id: 'barca-1500', ml: 1500, preco: 51 }] };
   const bola = Math.min(...((m.ACOMPANHAMENTOS || []).find((g) => g.id === 'sorvetes')?.itens || []).map((i) => Number(i.preco)).filter((n) => n > 0));
+  const saiu = new Set([...(m.esgotados || []), ...(m.removidos || [])]);
+  const menor = Math.min(...(m.ACOMPANHAMENTOS || []).flatMap((g) => g.itens || []).filter((i) => !saiu.has(i.id)).map((i) => Number(i.preco)).filter((n) => n > 0));
   return [
+    // um botão só para salada, só sorvete e porção à parte. A conta é a da Salada Delícia de Verão (R$ 15,00 = a soma das 5 frutas) e a da Íaça (0055)
+    ...(Number.isFinite(menor) ? [{ id: 'so-adicionais', nome: 'Só adicionais (sem açaí)', tipo: 'simples', catId: 'monte', desc: 'Salada de frutas, só sorvete ou porção à parte. Soma o que escolher.', precoFrom: menor, raw: { preco: 0, acomp: true, embalagens: ['Porção separada', ...(m.RECIPIENTES || []).flatMap((r) => r.tamanhos.map((t) => `${r.nome} ${t.ml}ml`))] } }] : []),
     { id: 'monte', nome: 'Barca', tipo: 'monte', catId: 'monte', desc: 'Para tomar na loja ou retirar. Não vai na entrega.', precoFrom: Math.min(...barca.tamanhos.map((t) => t.preco)), recipientes: [{ id: 'barca', nome: barca.nome || 'BARCA', tamanhos: barca.tamanhos }], raw: null },
     ...(Number.isFinite(bola) ? [{ id: 'sorvete', nome: 'Sorvete por bola', tipo: 'sorvete', catId: 'monte', desc: 'Só o sorvete, sem açaí. Paga por bola.', precoFrom: bola, raw: { preco: bola, precoBolaExtra: bola } }] : []),
   ];
@@ -156,6 +160,7 @@ const versao = () => [precosVersao(), ...(secao2()?.items || []).map((i) => i.id
 /** A linha da janela de montar, do jeito que a cozinha já recebe da Íaça. */
 export function linhaDaLoja(item, l) {
   if (item.recipientes) return { ...l, prodNome: 'Monte Seu Açaí' };
+  if (item.id === 'so-adicionais') return { ...l, nome: 'ADICIONAIS SEM AÇAÍ', prodNome: 'Só adicionais (sem açaí)', print: { ...l.print, titulo: 'ADICIONAIS SEM AÇAÍ' } };
   if (item.id !== 'sorvete') return l;
   const bolas = l.print.blocos.find((b) => b.nome === 'Sorvete')?.itens || [], n = bolas.reduce((s, x) => s + (parseInt(x, 10) || 0), 0);
   const titulo = `SORVETE ${n} ${n === 1 ? 'bola' : 'bolas'}`, blocos = [{ t: 'txt', txt: 'SEM AÇAÍ, só o sorvete' }, ...l.print.blocos.map((b) => (b.nome === 'Sorvete' ? { ...b, nome: 'Sorvetes' } : b))];
@@ -202,7 +207,7 @@ export async function renderPDV(host, { client, slug, aoLancar, temImpressora, i
   function montarSecoes() {
     const v = versao(), sec = secao2(), doSite = buildCatalog().filter((c) => c.id !== 'destaques');
     const monte = doSite.find((c) => c.id === 'monte'); if (monte) monte.items.push(...soNaLoja());
-    secoes = [...(monte ? [{ ...monte, nome: 'Monte, barca e sorvete' }] : []), ...(sec ? [{ id: 'promo', nome: sec.titulo, items: sec.items }] : []), ...doSite.filter((c) => c.id !== 'monte')].filter((c) => c.items.length);
+    secoes = [...(monte ? [{ ...monte, nome: 'Monte, adicionais, barca e sorvete' }] : []), ...(sec ? [{ id: 'promo', nome: sec.titulo, items: sec.items }] : []), ...doSite.filter((c) => c.id !== 'monte')].filter((c) => c.items.length);
     const soltos = lerAvulsos(); if (soltos.length) secoes.push({ id: 'avulsos', nome: 'Avulsos', items: soltos.map((a) => ({ id: 'avulso:' + a.nome, nome: a.nome, desc: '', tipo: 'simples', catId: 'avulso', precoFrom: a.preco, avulso: a })) });
     secoes.unshift({ id: 'todos', nome: 'Todos', items: secoes.flatMap((c) => c.items) });
     secoes[0].items.forEach((it) => { it.v = v; });                                 // cada item lembra de quando é o preço dele
@@ -251,7 +256,7 @@ export async function renderPDV(host, { client, slug, aoLancar, temImpressora, i
       const blocos = it.catId === 'saladas' && it.desc ? [{ t: 'txt', txt: it.desc }] : [];
       return por({ tipo: 'simples', refId: it.id, catId: it.catId, nome: it.nome, prodNome: it.nome, precoUnit: Number(it.promo?.preco ?? it.raw?.preco ?? it.precoFrom), qtd: 1, tamanho: null, acomps: [], print: { titulo: it.nome, blocos, detalhes: blocos.map((b) => b.txt) } }, it.v);
     }
-    openProduct(it, (l, receita) => por({ ...linhaDaLoja(it, l), receita: { ...receita, item: chaveItem(it) } }, it.v, troca, onde), it.promo || undefined, inicio);
+    openProduct(it, (l, receita) => por({ ...linhaDaLoja(it, l), receita: { ...receita, item: chaveItem(it) } }, it.v, troca, onde), it.promo || undefined, inicio, true);
     const janela = [...document.querySelectorAll('.overlay')].pop();
     if (inicio) { janela.addEventListener('click', naJanela); return semDuplo(); }   // editar: já vem como estava
     // o mais comum já vem marcado: copo e base açaí
@@ -281,7 +286,7 @@ export async function renderPDV(host, { client, slug, aoLancar, temImpressora, i
     if (!itens.length) lista.append(el('p', { class: 'muted', style: 'padding:20px', text: 'Nada com esse nome. Use "+ Item avulso" para lançar assim mesmo.' }));
     itens.forEach((it) => lista.append(el('button', { type: 'button', class: 'pdv-prod', disabled: !!it.esgotado, onclick: () => escolher(it) }, [
       el('b', { text: it.nome }), it.desc ? el('small', { text: it.desc }) : null,
-      el('span', { text: it.esgotado ? 'Esgotado' : (it.tipo === 'simples' ? '' : 'a partir de ') + money(it.promo?.preco ?? it.precoFrom) }),
+      el('span', { text: it.esgotado ? 'Esgotado' : (it.tipo === 'simples' && !it.raw?.embalagens ? '' : 'a partir de ') + money(it.promo?.preco ?? it.precoFrom) }),
     ])));
   }
 

@@ -47,7 +47,7 @@ function acompGrouped(state) {
   const ambiguos = acompAmbiguos();
   acompGroupsOrdered().forEach((g) => {
     const itens = g.itens.filter((it) => (state.acomp.get(it.id) || 0) > 0)
-      .map((it) => ({ nome: it.nome, rotulo: rotuloAcomp(g.nome, it.nome, ambiguos), qtd: state.acomp.get(it.id) }));
+      .map((it) => ({ nome: it.nome, rotulo: rotuloAcomp(g.nome, it.nome, ambiguos), qtd: state.acomp.get(it.id), ...(state.sep?.has(it.id) ? { sep: true } : {}) }));
     if (itens.length) out.push({ grupo: g.nome, itens });
   });
   return out;
@@ -206,6 +206,19 @@ function acompGroup(group, state) {
   return box;
 }
 
+// Em que vai (só no PDV, item sem açaí): opcional e sem custo; tocar de novo desmarca
+function embalagemGroup(nomes, state) {
+  const box = el('div', { class: 'opt-group' }, [groupHead('Embalagem', 'Sem custo', 'opt')]);
+  const linhas = nomes.map((nome) => {
+    const mark = el('span', { class: 'mark' }), row = el('div', { class: 'opt' }, [el('span', { class: 'oname', text: nome }), mark]);
+    row.addEventListener('click', () => { state.tipo = state.tipo === nome ? null : nome; pintar(); });
+    return { nome, mark, row };
+  });
+  const pintar = () => linhas.forEach((l) => { l.row.classList.toggle('sel', l.nome === state.tipo); l.mark.innerHTML = l.nome === state.tipo ? '&#10003;' : ''; });
+  pintar(); box.append(...linhas.map((l) => l.row));
+  return box;
+}
+
 // Grupo de bolas de sorvete com stepper (+/-) -> escreve em state.bolas
 function bolasGroup(group, state) {
   const box = el('div', { class: 'opt-group' });
@@ -233,17 +246,18 @@ const totalBolas = (state) => [...state.bolas.values()].reduce((a, b) => a + b, 
 //   {preco, ml}       -> promoção de produto montável, TRAVADA num tamanho (ex: combinado
 //                        a R$17,90 só no 300ml). O preço já cobre base + tamanho; extras
 //                        (acompanhamentos, sabor a mais) somam por cima.
+// separar (opcional, só o PDV usa): mostra a faixa que manda um acompanhamento em porção separada (Nathan e Tauany, 30/12/2026).
 // inicio (opcional, só o PDV usa): as escolhas de um item já montado, para editar ou duplicar. onAdd devolve essas escolhas no segundo argumento.
-export function openProduct(item, onAdd, priceOverride, inicio) {
+export function openProduct(item, onAdd, priceOverride, inicio, separar) {
   M = menu();
   const promo = priceOverride && typeof priceOverride === 'object' ? priceOverride : null;
   const promoMl = promo ? Number(promo.ml) || null : null;
-  const { body, foot, destroy } = overlayShell(item);
+  const { body, foot, sheet, destroy } = overlayShell(item);
   const state = { recipienteId: null, tamanhoId: null, bases: new Set(), acomp: new Map(), sabores: new Set(), bolas: new Map(), tipo: null, obs: '', qtd: 1 };
   if (inicio) {   // só entra o que ainda existe no cardápio: um tamanho que saiu deixaria o copo de graça
     const recs = { monte: item.recipientes || M.RECIPIENTES, combo: comboRecips(), frape: [{ id: 'frape', tamanhos: M.FRAPE.tamanhos }], milkshake: [{ id: 'milk', tamanhos: M.MILKSHAKE.tamanhos }] }[item.tipo] || [];
     const r = recs.find((x) => x.id === inicio.recipienteId), t = r?.tamanhos.find((x) => x.id === inicio.tamanhoId);
-    Object.assign(state, { recipienteId: r?.id ?? null, tamanhoId: t?.id ?? null, tipo: (item.raw?.tipos || []).includes(inicio.tipo) ? inicio.tipo : null, obs: inicio.obs || '', qtd: inicio.qtd || 1,
+    Object.assign(state, { recipienteId: r?.id ?? null, tamanhoId: t?.id ?? null, tipo: [...(item.raw?.tipos || []), ...(item.raw?.embalagens || [])].includes(inicio.tipo) ? inicio.tipo : null, obs: inicio.obs || '', qtd: inicio.qtd || 1,
     bases: new Set((inicio.bases || []).filter((id) => M.BASES.some((b) => b.id === id))), sabores: new Set((inicio.sabores || []).filter((id) => M.MILKSHAKE.sabores.some((s) => s.id === id))), acomp: new Map((inicio.acomp || []).filter(([id]) => acompName(id))), bolas: new Map((inicio.bolas || []).filter(([id]) => acompName(id))) });
   }
   const temAcomp = item.tipo === 'simples' && item.raw && item.raw.acomp;
@@ -304,7 +318,8 @@ export function openProduct(item, onAdd, priceOverride, inicio) {
   } else if (temAcomp) {
     // Salada de frutas, Fondue: produto com preço base + acompanhamentos opcionais (sem base/tamanho)
     const extras = el('div', { class: 'opt-group' });
-    extras.append(groupHead('Adicione acompanhamentos', (M.textos || {}).turbineDesc || 'Opcional, soma ao preço', 'opt'));
+    if (item.raw.embalagens) body.append(embalagemGroup(item.raw.embalagens, state));
+    else extras.append(groupHead('Adicione acompanhamentos', (M.textos || {}).turbineDesc || 'Opcional, soma ao preço', 'opt'));
     body.append(extras);
     acompGroupsOrdered().forEach((g) => body.append(acompGroup(g, state)));
   }
@@ -344,6 +359,8 @@ export function openProduct(item, onAdd, priceOverride, inicio) {
 
   const acompSum = () => { let p = 0; for (const [id, q] of state.acomp) { const a = acompName(id); if (a) p += a.preco * q; } return p; };
 
+  // só adicionais, sem açaí (só no PDV): o preço é a soma deles, e sem nenhum sairia de graça
+  const semNada = () => !!item.raw?.embalagens && acompSum() <= 0;
   function precoUnit() {
     let p = 0;
     // oferta de produto simples com opções (fondue, lata): o preço é o que está no cartão
@@ -376,6 +393,7 @@ export function openProduct(item, onAdd, priceOverride, inicio) {
     return p;
   }
   function valido() {
+    if (semNada()) return false;
     if (item.tipo === 'simples') return temTipos ? !!state.tipo : true;
     if (item.tipo === 'monte' || item.tipo === 'combo' || item.tipo === 'frape') return !!state.tamanhoId && state.bases.size >= 1;
     if (item.tipo === 'milkshake') return !!state.tamanhoId && state.sabores.size >= 1;
@@ -383,6 +401,7 @@ export function openProduct(item, onAdd, priceOverride, inicio) {
     return !!state.tamanhoId;
   }
   function faltando() {
+    if (semNada()) return 'Escolha pelo menos 1 adicional';
     if (item.tipo === 'simples' && temTipos && !state.tipo) return 'Escolha o sabor';
     if (item.tipo === 'sorvete') return totalBolas(state) < 1 ? 'Escolha pelo menos 1 bola' : '';
     if (!state.tamanhoId && item.tipo !== 'simples') return 'Escolha o tamanho';
@@ -390,8 +409,21 @@ export function openProduct(item, onAdd, priceOverride, inicio) {
     if (item.tipo === 'milkshake' && state.sabores.size < 1) return 'Escolha pelo menos 1 sabor';
     return '';
   }
+  // tocar na ficha manda aquele acompanhamento em porção separada; tocar de novo volta para o copo. O preço é o mesmo.
+  const faixa = separar && !item.raw?.embalagens && (['monte', 'combo', 'frape', 'sorvete'].includes(item.tipo) || temAcomp) ? el('div', { class: 'sheet-separa' }) : null;
+  if (faixa) { state.sep = new Set((inicio?.sep || []).filter((id) => state.acomp.has(id))); sheet.insertBefore(faixa, foot); }
+  function pintarFaixa() {
+    if (!faixa) return;
+    [...state.sep].forEach((id) => { if (!state.acomp.get(id)) state.sep.delete(id); });
+    const ambiguos = acompAmbiguos(), fichas = acompGroupsOrdered().flatMap((g) => g.itens.filter((i) => state.acomp.get(i.id)).map((i) => {
+      const fora = state.sep.has(i.id);
+      return el('button', { type: 'button', class: fora ? 'on' : '', 'aria-pressed': String(fora), text: rotuloAcomp(g.nome, i.nome, ambiguos) + (fora ? ': porção separada' : ''), onclick: () => { fora ? state.sep.delete(i.id) : state.sep.add(i.id); pintarFaixa(); } });
+    }));
+    faixa.innerHTML = ''; faixa.append(el('span', { text: fichas.length ? 'Vai em porção separada? Toque:' : 'Para mandar um acompanhamento em porção separada, escolha ele e toque aqui.' }), ...fichas);
+  }
   state._recompute = recompute;
   function recompute() {
+    pintarFaixa();
     const unit = precoUnit(); const ok = valido();
     addBtn.disabled = !ok;
     addBtn.innerHTML = ok ? `${inicio?.botao || 'Adicionar'} &bull; ${money(unit * state.qtd)}` : faltando();
@@ -400,7 +432,7 @@ export function openProduct(item, onAdd, priceOverride, inicio) {
 
   addBtn.addEventListener('click', () => {
     if (!valido()) return;
-    onAdd(buildLine(item, state, precoUnit(), temAcomp), { recipienteId: state.recipienteId, tamanhoId: state.tamanhoId, bases: [...state.bases], acomp: [...state.acomp], sabores: [...state.sabores], bolas: [...state.bolas], tipo: state.tipo, obs: state.obs });
+    onAdd(buildLine(item, state, precoUnit(), temAcomp), { recipienteId: state.recipienteId, tamanhoId: state.tamanhoId, bases: [...state.bases], acomp: [...state.acomp], sep: [...(state.sep || [])], sabores: [...state.sabores], bolas: [...state.bolas], tipo: state.tipo, obs: state.obs });
     destroy();
   });
 }
@@ -408,7 +440,9 @@ export function openProduct(item, onAdd, priceOverride, inicio) {
 function buildLine(item, state, unit, temAcomp) {
   // acompanhamentos como seções "Grupo:" + "1x Item" (padrão da impressão)
   const grouped = acompGrouped(state);
-  const acompBlocos = grouped.map((g) => ({ t: 'sec', nome: g.grupo, itens: g.itens.map((i) => `${i.qtd}x ${i.rotulo}`) }));
+  const aparte = grouped.flatMap((g) => g.itens.filter((i) => i.sep).map((i) => `${i.qtd}x ${/^(mousses|sorvetes|coberturas)$/i.test(g.grupo) ? rotuloAcomp(g.grupo, i.nome, new Set([i.nome])) : i.rotulo}`));   // fora do grupo dele, diz o que é: "Mousse Leite Ninho"
+  const acompBlocos = grouped.map((g) => ({ t: 'sec', nome: g.grupo, itens: g.itens.filter((i) => !i.sep).map((i) => `${i.qtd}x ${i.rotulo}`) })).filter((b) => b.itens.length);
+  if (aparte.length) acompBlocos.push({ t: 'sec', nome: 'PORÇÃO SEPARADA', itens: aparte });
   const acomps = grouped.flatMap((g) => g.itens.map((i) => ({ nome: i.nome, qtd: i.qtd })));  // estruturado p/ relatório
   const blocos = [];          // lista ordenada: {t:'sec',nome,itens} ou {t:'txt',txt}
   let titulo = item.nome;
@@ -446,7 +480,7 @@ function buildLine(item, state, unit, temAcomp) {
   } else {
     // simples (salada/fondue com acomp, ou bebida/chocolate quente sem nada)
     titulo = item.nome;
-    if (state.tipo) blocos.push({ t: 'sec', nome: 'Sabor', itens: [`1x ${state.tipo}`] });
+    if (state.tipo) blocos.push({ t: 'sec', nome: item.raw.embalagens ? 'Embalagem' : 'Sabor', itens: [`1x ${state.tipo}`] });
     // salada de frutas: imprime a composição (frutas) p/ a produção, igual os combinados
     if (item.catId === 'saladas' && item.desc) blocos.push({ t: 'txt', txt: item.desc });
     blocos.push(...acompBlocos);
