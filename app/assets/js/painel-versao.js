@@ -11,7 +11,7 @@
 
 const ARQUIVOS = [
   '/painel/index.html', '/assets/css/theme.css', '/assets/css/painel.css',
-  ...['painel', 'pdv', 'product-modal', 'painel-versao', 'config', 'data', 'printing', 'ifood-valores', 'menu-data', 'util', 'crm', 'dashboard', 'attribution-panel', 'attribution']
+  ...['painel', 'pdv', 'product-modal', 'painel-versao', 'config', 'data', 'printing', 'ifood-valores', 'confere-preco', 'menu-data', 'util', 'crm', 'dashboard', 'attribution-panel', 'attribution']
     .map((f) => `/assets/js/${f}.js`),
 ];
 const CHAVE_ULTIMA = 'painel-auto-recarga-em';

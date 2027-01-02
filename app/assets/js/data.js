@@ -401,18 +401,19 @@ export async function validarCupomServidor(codigo, subtotal, telefone) {
   const code = (codigo || '').trim().toUpperCase();
   if (!code) return { ok: false, msg: 'Digite um cupom' };
   if (!hasSupabase()) return validarCupom(codigo, subtotal);
+  const semResposta = { ok: false, msg: 'Não consegui conferir o cupom agora. Tente de novo' };
   try {
     const client = await sb();
     const { data, error } = await client.rpc('cupom_validar', {
       p: { store_slug: CONFIG.STORE_ID, codigo: code, subtotal, phone: telefone || null },
     });
-    if (error) return validarCupom(codigo, subtotal);   // RPC ainda não instalada: não trava a venda
+    if (error) return semResposta;   // os códigos não ficam mais no cardápio público: só o banco sabe (01/01/2027)
     const row = Array.isArray(data) ? data[0] : data;
     if (!row) return { ok: false, msg: 'Cupom inválido ou expirado' };
     if (!row.ok) return { ok: false, msg: row.motivo || 'Cupom inválido ou expirado' };
     const desconto = Number(row.desconto) || 0;
     return { ok: true, codigo: code, desconto, msg: `Cupom ${code} aplicado` };
-  } catch (e) { return validarCupom(codigo, subtotal); }
+  } catch (e) { return semResposta; }
 }
 
 // ---- Acompanhamento de pedido (cliente) ----

@@ -8,6 +8,7 @@ import { CONFIG, hasSupabase } from './config.js';
 import { sb, statusManualEfetivo } from './data.js';
 import { printer, pagamentoSeparado, pixAntes, pagaNoBalcao, foneLegivel, ondeEh } from './printing.js';
 import { pedidoComValorLoja } from './ifood-valores.js';
+import { conferePreco } from './confere-preco.js';
 import { vigiarVersao, voltouDeAtualizacao } from './painel-versao.js';
 import { renderPDV, pdvAberto, pdvAvisos, pdvNaoImprimiu } from './pdv.js';
 import * as SEED from './menu-data.js';
@@ -24,6 +25,7 @@ let session = null;
 let profile = null;
 let store = { nome: SEED.STORE.nome };
 let cfg = { menu: null, settings: null };
+let cupons = null, cuponsSalvos = 'null';   // null = não deu para ler: a tela avisa e nada é gravado por cima
 let orders = [];
 let tab = 'pedidos';
 let filter = 'ativos';
@@ -74,8 +76,14 @@ async function loadAll() {
   profile = prof;
   const { data: st } = await client.from('stores').select('*').eq('slug', STORE_SLUG).maybeSingle();
   if (st) store = st;
-  const { data: conf } = await client.from('store_config').select('*').eq('store_slug', STORE_SLUG).maybeSingle();
+  // os cupons ficam fora do cardápio, que é público: só a equipe logada lê (0065, 01/01/2027)
+  const [{ data: conf }, { data: cup, error: semCupons }] = await Promise.all([
+    client.from('store_config').select('*').eq('store_slug', STORE_SLUG).maybeSingle(),
+    client.from('store_cupons').select('cupons').eq('store_slug', STORE_SLUG).maybeSingle(),
+  ]);
   cfg = conf || cfg;
+  cupons = semCupons ? null : (Array.isArray(cup?.cupons) ? cup.cupons : []);
+  cuponsSalvos = JSON.stringify(cupons);
   await loadOrders();
   if (printer.config().method === 'serial') printer.reconnectSerial().catch(() => {});
   renderApp();
@@ -388,7 +396,7 @@ const horaDe = (o) => new Date(o.created_at).toLocaleTimeString('pt-BR', { hour:
 let anterior = null;   // a lista já buscada: pedido novo entrando redesenha a aba, sem buscar de novo nem piscar
 async function renderDiaAnterior(host) {
   const lugar = el('div', {}, [el('div', { class: 'spin', style: 'margin:40px auto' })]); host.append(lugar);
-  const mostrar = () => { lugar.innerHTML = ''; lugar.append(el('h3', { text: `Pedidos de ${diaCurto(anterior[0])}`, style: 'margin:0 0 10px' }), el('div', { class: 'orders' }, anterior.map(orderCard))); };
+  const mostrar = () => { lugar.innerHTML = ''; lugar.append(el('h3', { text: `Pedidos de ${diaCurto(anterior[0])}`, style: 'margin:0 0 10px' }), el('div', { class: 'orders' }, anterior.map(cardSeguro))); };
   if (anterior?.length) return mostrar();
   const dizer = (t) => { lugar.innerHTML = ''; lugar.append(el('div', { class: 'empty' }, [el('p', { text: t })])); };
   const pedidos = () => client.from('orders').select('*').eq('store_slug', STORE_SLUG), inicio = (dia) => new Date(dia + 'T00:00:00-03:00').toISOString();
@@ -431,7 +439,22 @@ function renderOrders() {
   else if (filter === 'ativos') list = reais.filter((o) => !['entregue', 'cancelado'].includes(o.status));
   else if (filter !== 'todos') list = reais.filter((o) => o.status === filter);
   if (!list.length) { host.append(el('div', { class: 'empty' }, [el('div', { class: 'big', text: '🍧' }), el('p', { text: 'Nenhum pedido aqui.' })])); return; }
-  host.append(el('div', { class: 'orders' }, list.map(orderCard)));
+  host.append(el('div', { class: 'orders' }, list.map(cardSeguro)));
+}
+
+// Um pedido com dados quebrados (mandado de propósito, por fora do site) não pode apagar a lista dos outros (01/01/2027).
+function cardSeguro(o) {
+  try { return orderCard(o); } catch (e) {
+    console.error('pedido com dados quebrados', o?.id, e);
+    return el('div', { class: 'order s-novo' }, [
+      el('div', { class: 'ohead' }, [el('span', { class: 'onum', text: '#' + String(o?.daily_number || 0).padStart(3, '0') }), el('span', { class: 'ostatus', text: STATUS[o?.status]?.label || '' })]),
+      el('div', { class: 'obody' }, [
+        el('div', { class: 'ocust', text: String(o?.customer_name || '') }), el('div', { class: 'oinfo', text: String(o?.customer_phone || '') }),
+        el('div', { style: 'background:#c62828;color:#fff;border-radius:10px;padding:10px 12px;font-weight:800;margin:6px 0;text-align:center;line-height:1.35', text: '⚠ PEDIDO COM DADOS QUEBRADOS. Pode ser falso: ligue antes de fazer' }),
+      ]),
+      profile?.role === 'owner' && !['cancelado', 'entregue'].includes(o?.status) ? el('div', { class: 'oactions' }, [el('button', { class: 'btn btn-ghost mini', style: 'color:var(--danger)', text: 'Cancelar', onclick: () => cancelOrder(o) })]) : null,
+    ]);
+  }
 }
 
 function orderCard(o) {
@@ -458,6 +481,7 @@ function orderCard(o) {
       // o número que a pessoa digitou no site não existe no WhatsApp (pedido falso de 30/12/2026): ligar antes de fazer
       o.atribuicao?.sem_whatsapp === true && !['entregue', 'cancelado'].includes(o.status)
         ? el('div', { class: 'osemwhats', style: 'background:#c62828;color:#fff;border-radius:10px;padding:10px 12px;font-weight:800;margin:6px 0;text-align:center;line-height:1.3', html: '📵 NÚMERO SEM WHATSAPP<br><span style="font-weight:600;font-size:.85rem">Pode ser pedido falso: ligue antes de fazer</span>' }) : null,
+      avisoPreco(o),
       // 1º pedido desse telefone: confira antes de mandar o entregador.
       o._pedidosDoCliente === 1
         ? el('div', { class: 'oinfo', style: 'background:rgba(232,150,0,.14);color:#a06400;border-radius:8px;padding:5px 8px;font-weight:700;margin:4px 0',
@@ -498,6 +522,21 @@ function orderCard(o) {
     ]),
   ]);
   return card;
+}
+
+// O pedido do site veio com preço menor que o do cardápio (confere-preco.js, 01/01/2027). Só avisa: aceitar, imprimir e mandar continuam iguais.
+function avisoPreco(o) {
+  if (['entregue', 'cancelado'].includes(o.status)) return null;
+  const r = conferePreco(o, { menu: cfg.menu, settings: cfg.settings });
+  if (!r) return null;
+  const menor = r.itens.filter((i) => i.motivo === 'preco'), fora = r.itens.filter((i) => i.motivo === 'fora');
+  const pequena = (text) => el('div', { style: 'font-weight:600;font-size:.85rem', text });
+  return el('div', { class: 'opreco', style: `background:${menor.length ? '#c62828' : '#a06400'};color:#fff;border-radius:10px;padding:10px 12px;font-weight:800;margin:6px 0;text-align:center;line-height:1.35` }, [
+    el('div', { text: menor.length ? '⚠ PREÇO MENOR QUE O DO CARDÁPIO' : '⚠ ITEM FORA DO CARDÁPIO DE HOJE' }),
+    ...menor.map((i) => pequena(`${i.nome}: veio ${money(i.cobrado)}, o certo é ${money(i.devia)}`)),
+    ...fora.map((i) => pequena(`Confira o valor: ${i.nome}`)),
+    pequena(menor.length ? `Total certo: ${money(r.certo)}. Fale com o cliente antes de fazer` : 'Pode ser oferta que já acabou'),
+  ]);
 }
 
 // Total do card. iFood: o valor do cardápio da loja (o que vai pro fechamento) e, embaixo, o que o cliente pagou no iFood.
@@ -799,7 +838,6 @@ function mergedSeed() {
     }
     if (old.secao2) seed.secao2 = old.secao2;
     if (old.upsell) seed.upsell = old.upsell;
-    if (old.cupons) seed.cupons = old.cupons;
     if (old.textos) seed.textos = { ...seed.textos, ...old.textos };
     // preserva preços editados (casa por id; itens removidos do seed somem naturalmente)
     const priceMap = {};
@@ -852,7 +890,17 @@ function allProductsList(menu) {
   return out;
 }
 
+async function saveCupons() {
+  const agora = JSON.stringify(cupons);
+  if (!cupons || agora === cuponsSalvos) return true;
+  const { error } = await client.from('store_cupons').upsert({ store_slug: STORE_SLUG, cupons, updated_at: new Date().toISOString() });
+  if (error) { toast('Erro ao salvar os cupons'); console.error(error); return false; }
+  cuponsSalvos = agora; return true;
+}
+
 async function saveMenu(menu) {
+  if (!(await saveCupons())) return false;
+  delete menu.cupons;   // nunca volta para o cardápio público
   menu.updated = Date.now();
   const { error } = await client.from('store_config').upsert({ store_slug: STORE_SLUG, menu, updated_at: new Date().toISOString() });
   if (error) { toast('Erro ao salvar'); console.error(error); return false; }
@@ -1012,13 +1060,13 @@ function renderCardapio() {
   host.append(upcard);
 
   // Cupons de desconto
-  menu.cupons = menu.cupons || [];
   const cupCard = el('div', { class: 'panel-card' }, [el('h3', { text: 'Cupons de desconto' }), el('p', { class: 'hint', text: 'O cliente digita o código no checkout. % desconta sobre o subtotal; R$ desconta um valor fixo. Mínimo = subtotal mínimo pra valer (0 = sem mínimo). "1ª compra": só quem nunca pediu. "1x por pessoa": qualquer cliente, mas uma vez só. Desmarque pra desativar sem apagar.' })]);
   const cupBox = el('div');
   const renderCup = () => {
     cupBox.innerHTML = '';
-    if (!menu.cupons.length) cupBox.append(el('p', { class: 'hint', text: 'Nenhum cupom ainda. Crie abaixo.' }));
-    menu.cupons.forEach((c, idx) => {
+    if (!cupons) { cupBox.append(el('p', { class: 'hint', style: 'color:#b4231c;font-weight:700', text: 'Não consegui carregar os cupons. Atualize a página para editar.' })); return; }
+    if (!cupons.length) cupBox.append(el('p', { class: 'hint', text: 'Nenhum cupom ainda. Crie abaixo.' }));
+    cupons.forEach((c, idx) => {
       const cod = el('input', { type: 'text', value: c.codigo || '', placeholder: 'EX: ACAI10', style: 'flex:1;min-width:90px;text-align:left;text-transform:uppercase' });
       cod.addEventListener('input', () => c.codigo = cod.value.toUpperCase().replace(/\s/g, ''));
       const tipo = el('select', { style: 'border:1.5px solid var(--line);border-radius:10px;padding:9px' });
@@ -1031,7 +1079,7 @@ function renderCardapio() {
       // "1x por pessoa" é diferente de "1ª compra": aqui o cliente antigo PODE usar,
       // mas só uma vez. Quem valida de verdade é o banco (migração 0024).
       const unico = el('input', { type: 'checkbox' }); unico.checked = !!c.usoUnico; unico.addEventListener('change', () => c.usoUnico = unico.checked);
-      const rm = el('button', { class: 'btn btn-ghost mini', text: '✕', onclick: () => { menu.cupons.splice(idx, 1); renderCup(); } });
+      const rm = el('button', { class: 'btn btn-ghost mini', text: '✕', onclick: () => { cupons.splice(idx, 1); renderCup(); } });
       cupBox.append(el('div', { class: 'menu-item', style: 'flex-wrap:wrap;gap:6px' }, [
         cod, tipo, valor, el('span', { class: 'hint', style: 'margin:0', text: 'mín' }), minimo,
         el('label', { style: 'display:flex;align-items:center;gap:4px;flex:0 0 auto', title: 'Vale só na primeira compra do cliente' }, [primeira, el('span', { class: 'hint', style: 'margin:0', text: '1ª compra' })]),
@@ -1042,7 +1090,7 @@ function renderCardapio() {
   };
   renderCup();
   cupCard.append(cupBox,
-    el('button', { class: 'btn btn-ghost mini', style: 'margin-top:10px', text: '+ Novo cupom', onclick: () => { menu.cupons.push({ codigo: '', tipo: 'percent', valor: 10, minimo: 0, ativo: true }); renderCup(); } }),
+    el('button', { class: 'btn btn-ghost mini', style: 'margin-top:10px', text: '+ Novo cupom', onclick: () => { if (!cupons) return toast('Atualize a página para editar os cupons'); cupons.push({ codigo: '', tipo: 'percent', valor: 10, minimo: 0, ativo: true }); renderCup(); } }),
     saveBtn(menu));
   host.append(cupCard);
 
